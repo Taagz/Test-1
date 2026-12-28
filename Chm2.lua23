@@ -709,3 +709,5 @@ return setmetatable(ChromaUI, {
         return ChromaUI:CreateWindow(options)
     end
 })
+
+return Library
