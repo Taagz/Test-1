@@ -70,10 +70,10 @@ end
 
 local function safeCallback(callback, ...)
     if type(callback) ~= "function" then return end
-    task.spawn(function()
+    task.spawn(function(...)
         local ok, err = pcall(callback, ...)
         if not ok then warn("[ChromaUI] Callback error:", err) end
-    end)
+    end, ...)
 end
 
 local Themes = {
@@ -544,9 +544,8 @@ function ChromaUI:CreateColorPicker(options)
     return { Set = function(_, newColor) color = newColor; swatch.BackgroundColor3 = color; safeCallback(options.Callback, color) end, Get = function() return color end }
 end
 
-function ChromaUI:BuildSettings()
-    local tab = self
-    local lib = tab.Library
+function ChromaUI:BuildSettings(tab)
+    local lib = self
     lib:CreateSection({ Tab = tab, Name = "APPEARANCE" })
     lib:CreateDropdown({ Tab = tab, Name = "Theme", Options = { "Chroma", "Carmersim", "Vinho", "Rose", "Black", "Gray", "White", "Lunar", "Moonlight", "Vulcan", "Yellow", "Sunshine" }, Default = lib.ThemeName, Callback = function(v) lib:SetTheme(v) end })
     lib:CreateDropdown({ Tab = tab, Name = "Font", Options = Fonts, Default = "Gotham", Callback = function(v) lib:SetFont(v) end })
@@ -563,9 +562,8 @@ function ChromaUI:BuildSettings()
     lib:CreateParagraph({ Tab = tab, Title = "Customization", Content = "Your selected appearance settings are applied immediately. Some platform and executor capabilities may limit persistence or advanced options." })
 end
 
-function ChromaUI:BuildConfig()
-    local tab = self
-    local lib = tab.Library
+function ChromaUI:BuildConfig(tab)
+    local lib = self
     lib:CreateSection({ Tab = tab, Name = "CONFIGURATION MANAGER" })
     local configName = "untitled"
     lib:CreateInput({ Tab = tab, Name = "Config name", Placeholder = "untitled", Callback = function(v) configName = v end })
@@ -627,9 +625,8 @@ function ChromaUI:BuildConfig()
     end })
 end
 
-function ChromaUI:BuildProfile()
-    local tab = self
-    local lib = tab.Library
+function ChromaUI:BuildProfile(tab)
+    local lib = self
     lib:CreateSection({ Tab = tab, Name = "PLAYER PROFILE" })
     local card = makeCard(tab, 245)
     local viewport = create("ViewportFrame", { Name = "AvatarViewport", Position = UDim2.fromOffset(12, 12), Size = UDim2.new(0.48, -12, 1, -24), BackgroundColor3 = lib.Theme.Surface2, BorderSizePixel = 0, Ambient = Color3.fromRGB(190,190,200), LightColor = Color3.fromRGB(255,255,255), LightDirection = Vector3.new(-1,-1,-1) }, card)
@@ -673,9 +670,8 @@ function ChromaUI:BuildProfile()
     lib:CreateParagraph({ Tab = tab, Title = "Avatar preview", Content = "The preview is rendered inside an isolated 3D viewport. Dragging the model is supported by the viewport camera controls in a future refinement; it will not move the main interface." })
 end
 
-function ChromaUI:BuildAbout()
-    local tab = self
-    local lib = tab.Library
+function ChromaUI:BuildAbout(tab)
+    local lib = self
     lib:CreateSection({ Tab = tab, Name = "ABOUT CHROMAUI" })
     lib:CreateParagraph({ Tab = tab, Title = "ChromaUI", Content = "ChromaUI is an original, customizable interface library created to provide a clean, flexible and polished user experience. Built with Luau." , Height = 86 })
     lib:CreateSection({ Tab = tab, Name = "CREATORS" })
@@ -709,5 +705,3 @@ return setmetatable(ChromaUI, {
         return ChromaUI:CreateWindow(options)
     end
 })
-
-return Library
