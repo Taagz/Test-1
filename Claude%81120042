@@ -1,0 +1,2067 @@
+--[[
+	Chroma Client  -  UI Library para Luau
+	Versão 1.0.0
+
+	Uso (LocalScript):
+		local Chroma = loadstring(game:HttpGet("SUA_URL_RAW"))()
+		local Window = Chroma:CreateWindow({ Title = "Chroma Client" })
+		local Tab = Window:CreateTab({ Name = "Principal" })
+		Tab:CreateButton({ Name = "Olá", Callback = function() print("oi") end })
+
+	Sem ModuleScript e sem RemoteEvent: tudo roda no cliente.
+]]
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+
+local Chroma = {
+	Version = "1.0.0",
+	Flags = {},
+	Windows = {},
+}
+
+--------------------------------------------------------------------------------
+-- Temas
+--------------------------------------------------------------------------------
+
+local function rgb(r, g, b)
+	return Color3.fromRGB(r, g, b)
+end
+
+local Themes = {
+	-- Cores tiradas da imagem de referência: azul profundo em cima, ardósia embaixo.
+	Oceano = {
+		FrameTop = rgb(14, 40, 84), FrameMid = rgb(46, 56, 76), FrameBottom = rgb(72, 86, 96),
+		Panel = rgb(6, 10, 18), PanelTransparency = 0.42,
+		Element = rgb(120, 150, 200), ElementTransparency = 0.92,
+		Stroke = rgb(120, 160, 220), Accent = rgb(64, 148, 255),
+		Text = rgb(235, 241, 252), SubText = rgb(146, 160, 184),
+		Popup = rgb(18, 26, 42),
+	},
+	Meianoite = {
+		FrameTop = rgb(30, 20, 66), FrameMid = rgb(40, 34, 64), FrameBottom = rgb(62, 56, 86),
+		Panel = rgb(8, 6, 18), PanelTransparency = 0.36,
+		Element = rgb(160, 140, 220), ElementTransparency = 0.92,
+		Stroke = rgb(150, 125, 230), Accent = rgb(146, 108, 255),
+		Text = rgb(240, 237, 252), SubText = rgb(160, 152, 188),
+		Popup = rgb(24, 20, 44),
+	},
+	Esmeralda = {
+		FrameTop = rgb(8, 58, 52), FrameMid = rgb(36, 62, 62), FrameBottom = rgb(68, 90, 84),
+		Panel = rgb(4, 14, 12), PanelTransparency = 0.4,
+		Element = rgb(130, 210, 180), ElementTransparency = 0.92,
+		Stroke = rgb(100, 210, 170), Accent = rgb(46, 214, 150),
+		Text = rgb(232, 250, 244), SubText = rgb(140, 176, 166),
+		Popup = rgb(14, 34, 30),
+	},
+	Carmesim = {
+		FrameTop = rgb(78, 14, 30), FrameMid = rgb(68, 36, 46), FrameBottom = rgb(92, 72, 76),
+		Panel = rgb(16, 5, 8), PanelTransparency = 0.38,
+		Element = rgb(230, 140, 155), ElementTransparency = 0.92,
+		Stroke = rgb(230, 100, 125), Accent = rgb(255, 72, 104),
+		Text = rgb(253, 236, 239), SubText = rgb(188, 148, 156),
+		Popup = rgb(40, 18, 24),
+	},
+	Grafite = {
+		FrameTop = rgb(34, 36, 42), FrameMid = rgb(52, 54, 60), FrameBottom = rgb(70, 72, 78),
+		Panel = rgb(8, 9, 11), PanelTransparency = 0.3,
+		Element = rgb(200, 205, 215), ElementTransparency = 0.93,
+		Stroke = rgb(170, 175, 190), Accent = rgb(222, 228, 240),
+		Text = rgb(240, 242, 246), SubText = rgb(152, 156, 166),
+		Popup = rgb(24, 26, 31),
+	},
+}
+Chroma.Themes = Themes
+
+--------------------------------------------------------------------------------
+-- Utilidades
+--------------------------------------------------------------------------------
+
+local function clamp(value, low, high)
+	if value < low then
+		return low
+	elseif value > high then
+		return high
+	end
+	return value
+end
+
+local function roundTo(value, step)
+	if step <= 0 then
+		return value
+	end
+	local snapped = math.floor(value / step + 0.5) * step
+	-- corta ruído de ponto flutuante (0.30000000000000004)
+	return tonumber(string.format("%.6f", snapped))
+end
+
+local function toHex(color)
+	return string.format(
+		"#%02X%02X%02X",
+		math.floor(color.R * 255 + 0.5),
+		math.floor(color.G * 255 + 0.5),
+		math.floor(color.B * 255 + 0.5)
+	)
+end
+
+local function fromHex(text)
+	if type(text) ~= "string" then
+		return nil
+	end
+	local r, g, b = string.match(text, "^%s*#?(%x%x)(%x%x)(%x%x)%s*$")
+	if not r then
+		return nil
+	end
+	return Color3.fromRGB(tonumber(r, 16), tonumber(g, 16), tonumber(b, 16))
+end
+
+local function safeCall(callback, ...)
+	if type(callback) ~= "function" then
+		return
+	end
+	local args = table.pack(...)
+	task.spawn(function()
+		local ok, message = pcall(callback, table.unpack(args, 1, args.n))
+		if not ok then
+			warn("[Chroma Client] erro no callback: " .. tostring(message))
+		end
+	end)
+end
+
+local function isPointer(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local function isMovement(input)
+	return input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local function create(className, properties, children)
+	local instance = Instance.new(className)
+	if className == "TextButton" then
+		instance.AutoButtonColor = false
+		instance.Text = ""
+	end
+	if className == "Frame" or className == "TextButton" or className == "TextLabel"
+		or className == "TextBox" or className == "ScrollingFrame" then
+		instance.BorderSizePixel = 0
+	end
+	local parent
+	for key, value in pairs(properties or {}) do
+		if key == "Parent" then
+			parent = value
+		else
+			instance[key] = value
+		end
+	end
+	for _, child in ipairs(children or {}) do
+		child.Parent = instance
+	end
+	if parent then
+		instance.Parent = parent
+	end
+	return instance
+end
+
+local function corner(radius)
+	return create("UICorner", { CornerRadius = UDim.new(0, radius or 6) })
+end
+
+local function padding(top, right, bottom, left)
+	return create("UIPadding", {
+		PaddingTop = UDim.new(0, top),
+		PaddingRight = UDim.new(0, right or top),
+		PaddingBottom = UDim.new(0, bottom or top),
+		PaddingLeft = UDim.new(0, left or right or top),
+	})
+end
+
+local function list(gap, horizontal)
+	return create("UIListLayout", {
+		Padding = UDim.new(0, gap or 0),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		FillDirection = horizontal and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical,
+	})
+end
+
+local function tween(instance, duration, goals, style)
+	local info = TweenInfo.new(duration, style or Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+	local animation = TweenService:Create(instance, info, goals)
+	animation:Play()
+	return animation
+end
+
+--------------------------------------------------------------------------------
+-- Maid: guarda conexões e instâncias para limpar tudo no Destroy
+--------------------------------------------------------------------------------
+
+local Maid = {}
+Maid.__index = Maid
+
+function Maid.new()
+	return setmetatable({ tasks = {} }, Maid)
+end
+
+function Maid:Give(item)
+	table.insert(self.tasks, item)
+	return item
+end
+
+function Maid:Clean()
+	local tasks = self.tasks
+	self.tasks = {}
+	for _, item in ipairs(tasks) do
+		if typeof(item) == "RBXScriptConnection" then
+			item:Disconnect()
+		elseif type(item) == "function" then
+			item()
+		else
+			item:Destroy()
+		end
+	end
+end
+
+--------------------------------------------------------------------------------
+-- Janela
+--------------------------------------------------------------------------------
+
+local Window = {}
+Window.__index = Window
+
+local Tab = {}
+Tab.__index = Tab
+
+-- Liga uma propriedade a uma chave do tema; ela é reaplicada quando o tema muda.
+function Window:_bind(instance, property, key)
+	instance[property] = self.Theme[key]
+	table.insert(self._bindings, { instance = instance, property = property, key = key })
+	return instance
+end
+
+-- Para cores que dependem de estado (ligado/desligado, aba ativa, etc.).
+function Window:_onTheme(refresh)
+	table.insert(self._refreshers, refresh)
+	refresh()
+end
+
+function Window:_applyTheme()
+	local theme = self.Theme
+	for index = #self._bindings, 1, -1 do
+		local binding = self._bindings[index]
+		if binding.instance.Parent == nil then
+			table.remove(self._bindings, index)
+		else
+			binding.instance[binding.property] = theme[binding.key]
+		end
+	end
+	self._frameGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, theme.FrameTop),
+		ColorSequenceKeypoint.new(0.5, theme.FrameMid),
+		ColorSequenceKeypoint.new(1, theme.FrameBottom),
+	})
+	for _, refresh in ipairs(self._refreshers) do
+		refresh()
+	end
+end
+
+function Window:SetTheme(name)
+	local theme = type(name) == "table" and name or Themes[name]
+	if not theme then
+		warn("[Chroma Client] tema desconhecido: " .. tostring(name))
+		return false
+	end
+	-- cópia: SetAccent e o modo Chroma não podem alterar o tema original
+	self.Theme = table.clone(theme)
+	self.ThemeName = type(name) == "string" and name or "Custom"
+	self:_applyTheme()
+	return true
+end
+
+function Window:SetAccent(color)
+	self.Theme.Accent = color
+	self:_applyTheme()
+end
+
+-- Modo Chroma: a cor de destaque percorre o arco-íris.
+function Window:SetChroma(enabled, speed)
+	self._chromaSpeed = speed or self._chromaSpeed or 0.12
+	if enabled == self._chromaEnabled then
+		return
+	end
+	self._chromaEnabled = enabled
+	if enabled then
+		self._accentBeforeChroma = self.Theme.Accent
+		local hue, elapsed = 0, 0
+		self._chromaConnection = RunService.Heartbeat:Connect(function(delta)
+			hue = (hue + delta * self._chromaSpeed) % 1
+			elapsed = elapsed + delta
+			-- 30 atualizações por segundo bastam e poupam celular
+			if elapsed >= 1 / 30 then
+				elapsed = 0
+				self:SetAccent(Color3.fromHSV(hue, 0.65, 1))
+			end
+		end)
+	else
+		if self._chromaConnection then
+			self._chromaConnection:Disconnect()
+			self._chromaConnection = nil
+		end
+		self:SetAccent(self._accentBeforeChroma)
+	end
+end
+
+function Window:SetVisible(visible)
+	if self._destroyed then
+		return
+	end
+	self.Visible = visible
+	self._root.Visible = visible
+	self._tooltip.Visible = false
+	if visible then
+		self._introScale.Scale = 0.94
+		tween(self._introScale, 0.25, { Scale = 1 }, Enum.EasingStyle.Back)
+	else
+		self:_cancelCapture()
+		self:_releaseHolds()
+	end
+end
+
+function Window:Toggle()
+	self:SetVisible(not self.Visible)
+end
+
+function Window:SetToggleKey(keyCode)
+	self.ToggleKey = keyCode
+end
+
+function Window:SetMinimized(minimized)
+	self.Minimized = minimized
+	self._body.Visible = not minimized
+	self._resizeHandle.Visible = not minimized and self._resizable
+	local height = minimized and 54 or self._size.Y
+	-- mantém a barra do topo parada (a âncora é o centro da janela)
+	local current = self._root.Size.Y.Offset
+	local shift = (height - current) / 2 * self._scale.Scale
+	local position = self._root.Position
+	self._root.Position = UDim2.new(position.X.Scale, position.X.Offset, position.Y.Scale, position.Y.Offset + shift)
+	self._root.Size = UDim2.fromOffset(self._size.X, height)
+end
+
+function Window:SetTitle(title, subtitle)
+	self._title.Text = title or self._title.Text
+	if subtitle then
+		self._subtitle.Text = subtitle
+	end
+end
+
+function Window:Destroy()
+	if self._destroyed then
+		return
+	end
+	self:_releaseHolds()
+	if self._chromaConnection then
+		self._chromaConnection:Disconnect()
+		self._chromaConnection = nil
+	end
+	self._destroyed = true
+	self._maid:Clean()
+	for flag, element in pairs(self._flagged) do
+		if Chroma.Flags[flag] == element then
+			Chroma.Flags[flag] = nil
+		end
+	end
+	local index = table.find(Chroma.Windows, self)
+	if index then
+		table.remove(Chroma.Windows, index)
+	end
+	safeCall(self.OnClose)
+end
+
+function Window:_cancelCapture()
+	if self._capturing then
+		local element = self._capturing
+		self._capturing = nil
+		element:_refresh()
+	end
+end
+
+function Window:_releaseHolds()
+	for _, element in ipairs(self._keybinds) do
+		if element._held then
+			element._held = false
+			safeCall(element._callback, false)
+		end
+	end
+end
+
+function Window:_showTooltip(text)
+	self._tooltip.Text = text
+	local mouse = UserInputService:GetMouseLocation()
+	self._tooltip.Position = UDim2.fromOffset(mouse.X + 14, mouse.Y + 12)
+	self._tooltip.Visible = true
+end
+
+function Window:_hideTooltip()
+	self._tooltip.Visible = false
+end
+
+-- Registra um arrasto (slider, cor, mover janela, redimensionar).
+function Window:_startDrag(input, update, finish)
+	self._drag = { input = input, update = update, finish = finish }
+	update(input.Position)
+end
+
+--------------------------------------------------------------------------------
+-- Notificações
+--------------------------------------------------------------------------------
+
+local NotificationColors = {
+	success = rgb(52, 211, 140),
+	warning = rgb(255, 186, 66),
+	error = rgb(255, 84, 104),
+}
+
+function Window:Notify(options)
+	options = options or {}
+	if self._destroyed then
+		return
+	end
+	local duration = options.Duration or 4
+	self._notifyOrder = self._notifyOrder + 1
+
+	local holder = create("Frame", {
+		Parent = self._notifications,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = self._notifyOrder,
+	})
+	local card = create("TextButton", {
+		Parent = holder,
+		Size = UDim2.new(1, 0, 0, 0),
+		Position = UDim2.fromOffset(320, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+	}, { corner(8) })
+	self:_bind(card, "BackgroundColor3", "Popup")
+	local stroke = create("UIStroke", { Parent = card, Thickness = 1, Transparency = 0.6, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+	self:_bind(stroke, "Color", "Stroke")
+
+	local content = create("Frame", {
+		Parent = card,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+	}, { list(3), padding(10, 12, 12, 14) })
+	local title = create("TextLabel", {
+		Parent = content, LayoutOrder = 1, BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 16), Font = Enum.Font.GothamBold, TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left, Text = options.Title or "Chroma Client",
+	})
+	self:_bind(title, "TextColor3", "Text")
+	local body = create("TextLabel", {
+		Parent = content, LayoutOrder = 2, BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		Font = Enum.Font.Gotham, TextSize = 12, TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left, Text = options.Content or "",
+	})
+	self:_bind(body, "TextColor3", "SubText")
+
+	local kindColor = NotificationColors[options.Type]
+	local bar = create("Frame", {
+		Parent = card, Position = UDim2.new(0, 0, 1, -2), Size = UDim2.new(1, 0, 0, 2),
+		BackgroundColor3 = kindColor or self.Theme.Accent,
+	})
+
+	local closed = false
+	local function close()
+		if closed or self._destroyed then
+			return
+		end
+		closed = true
+		tween(card, 0.3, { Position = UDim2.fromOffset(320, 0) })
+		task.delay(0.32, function()
+			holder:Destroy()
+		end)
+	end
+
+	card.Activated:Connect(close)
+	tween(card, 0.35, { Position = UDim2.fromOffset(0, 0) })
+	tween(bar, duration, { Size = UDim2.new(0, 0, 0, 2) }, Enum.EasingStyle.Linear)
+	task.delay(duration, close)
+	return { Close = close }
+end
+
+--------------------------------------------------------------------------------
+-- Diálogo de confirmação
+--------------------------------------------------------------------------------
+
+function Window:Dialog(options)
+	options = options or {}
+	if self._dialog then
+		self._dialog:Destroy()
+	end
+	local overlay = create("TextButton", {
+		Parent = self._root, Size = UDim2.fromScale(1, 1), ZIndex = 40,
+		BackgroundColor3 = rgb(0, 0, 0), BackgroundTransparency = 0.45,
+	}, { corner(10) })
+	self._dialog = overlay
+
+	local box = create("Frame", {
+		Parent = overlay, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(300, 0), AutomaticSize = Enum.AutomaticSize.Y,
+	}, { corner(10), list(10), padding(16) })
+	self:_bind(box, "BackgroundColor3", "Popup")
+
+	local title = create("TextLabel", {
+		Parent = box, LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18),
+		Font = Enum.Font.GothamBold, TextSize = 15, Text = options.Title or "Confirmar",
+	})
+	self:_bind(title, "TextColor3", "Text")
+	local body = create("TextLabel", {
+		Parent = box, LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.Gotham, TextSize = 12,
+		TextWrapped = true, Text = options.Content or "",
+	})
+	self:_bind(body, "TextColor3", "SubText")
+
+	local row = create("Frame", {
+		Parent = box, LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 30),
+	}, { list(8, true) })
+
+	local buttons = options.Buttons or { { Name = "Cancelar" }, { Name = "OK", Primary = true } }
+	local width = 1 / #buttons
+	for index, info in ipairs(buttons) do
+		local button = create("TextButton", {
+			Parent = row, LayoutOrder = index,
+			Size = UDim2.new(width, -8 * (#buttons - 1) / #buttons, 1, 0),
+			Font = Enum.Font.GothamMedium, TextSize = 12, Text = info.Name or "OK",
+		}, { corner(6) })
+		self:_bind(button, "TextColor3", "Text")
+		self:_bind(button, "BackgroundColor3", info.Primary and "Accent" or "Element")
+		button.BackgroundTransparency = info.Primary and 0.25 or 0.85
+		button.Activated:Connect(function()
+			overlay:Destroy()
+			self._dialog = nil
+			safeCall(info.Callback)
+		end)
+	end
+end
+
+--------------------------------------------------------------------------------
+-- Elementos: base compartilhada
+--------------------------------------------------------------------------------
+
+local Element = {}
+Element.__index = Element
+
+function Element:SetTitle(text)
+	self.Name = text
+	if self._titleLabel then
+		self._titleLabel.Text = text
+	end
+end
+
+function Element:SetVisible(visible)
+	self._hidden = not visible
+	self._tab:_filter()
+end
+
+function Element:SetLocked(locked)
+	self.Locked = locked
+	self._lock.Visible = locked
+	if locked and self._window._capturing == self then
+		self._window:_cancelCapture()
+	end
+end
+
+function Element:OnChanged(callback)
+	table.insert(self._listeners, callback)
+	return self
+end
+
+function Element:_emit(...)
+	safeCall(self._callback, ...)
+	for _, listener in ipairs(self._listeners) do
+		safeCall(listener, ...)
+	end
+end
+
+function Element:Destroy()
+	local window = self._window
+	if window._capturing == self then
+		window._capturing = nil
+	end
+	local keyIndex = table.find(window._keybinds, self)
+	if keyIndex then
+		if self._held then
+			self._held = false
+			safeCall(self._callback, false)
+		end
+		table.remove(window._keybinds, keyIndex)
+	end
+	local index = table.find(self._tab._elements, self)
+	if index then
+		table.remove(self._tab._elements, index)
+	end
+	if self.Flag and Chroma.Flags[self.Flag] == self then
+		Chroma.Flags[self.Flag] = nil
+		window._flagged[self.Flag] = nil
+	end
+	self._frame:Destroy()
+end
+
+-- Cria o cartão de um elemento. "height" é a altura da linha principal.
+function Tab:_element(kind, options, height)
+	local window = self.Window
+	self._order = self._order + 1
+
+	local element = setmetatable({
+		Kind = kind,
+		Name = options.Name or kind,
+		Flag = options.Flag,
+		Locked = false,
+		_tab = self,
+		_window = window,
+		_callback = options.Callback,
+		_listeners = {},
+		_hidden = false,
+	}, Element)
+
+	local frame = create("Frame", {
+		Parent = self._page, LayoutOrder = self._order,
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+	}, { corner(7) })
+	window:_bind(frame, "BackgroundColor3", "Element")
+	window:_bind(frame, "BackgroundTransparency", "ElementTransparency")
+	local stroke = create("UIStroke", { Parent = frame, Thickness = 1, Transparency = 0.86, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+	window:_bind(stroke, "Color", "Stroke")
+
+	local stack = create("Frame", {
+		Parent = frame, BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+	}, { list(0) })
+	local header = create("Frame", {
+		Parent = stack, LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, height),
+	})
+
+	local lock = create("TextButton", {
+		Parent = frame, Visible = false, ZIndex = 20, Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = rgb(0, 0, 0), BackgroundTransparency = 0.5,
+		Font = Enum.Font.GothamMedium, TextSize = 11, Text = "BLOQUEADO",
+		TextColor3 = rgb(200, 205, 215),
+	}, { corner(7) })
+
+	element._frame, element._stack, element._header, element._lock = frame, stack, header, lock
+
+	if options.Tooltip then
+		frame.MouseEnter:Connect(function()
+			window:_showTooltip(options.Tooltip)
+		end)
+		frame.MouseLeave:Connect(function()
+			window:_hideTooltip()
+		end)
+	end
+
+	if element.Flag then
+		if Chroma.Flags[element.Flag] then
+			warn("[Chroma Client] flag repetida: " .. element.Flag)
+		end
+		Chroma.Flags[element.Flag] = element
+		window._flagged[element.Flag] = element
+	end
+
+	table.insert(self._elements, element)
+	self:_filter()
+	return element
+end
+
+-- Título (e descrição opcional) à esquerda do cabeçalho.
+function Tab:_label(element, options, rightSpace)
+	local window = self.Window
+	local hasDescription = options.Description ~= nil
+	local title = create("TextLabel", {
+		Parent = element._header, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(12, hasDescription and 6 or 0),
+		Size = UDim2.new(1, -(rightSpace + 24), hasDescription and 0 or 1, hasDescription and 16 or 0),
+		Font = Enum.Font.GothamMedium, TextSize = 13, Text = element.Name,
+		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	window:_bind(title, "TextColor3", "Text")
+	element._titleLabel = title
+	if hasDescription then
+		element._header.Size = UDim2.new(1, 0, 0, math.max(element._header.Size.Y.Offset, 44))
+		local description = create("TextLabel", {
+			Parent = element._header, BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(12, 23), Size = UDim2.new(1, -(rightSpace + 24), 0, 14),
+			Font = Enum.Font.Gotham, TextSize = 11, Text = options.Description,
+			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+		window:_bind(description, "TextColor3", "SubText")
+	end
+end
+
+--------------------------------------------------------------------------------
+-- Seção, divisor, texto
+--------------------------------------------------------------------------------
+
+function Tab:_plain(kind, name, height)
+	self._order = self._order + 1
+	local frame = create("Frame", {
+		Parent = self._page, LayoutOrder = self._order, BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, height),
+	})
+	local element = setmetatable({
+		Kind = kind, Name = name, _tab = self, _window = self.Window,
+		_frame = frame, _listeners = {}, _hidden = false, _lock = { Visible = false },
+	}, Element)
+	table.insert(self._elements, element)
+	return element
+end
+
+function Tab:CreateSection(options)
+	if type(options) == "string" then
+		options = { Name = options }
+	end
+	local element = self:_plain("Section", options.Name or "Seção", 26)
+	local label = create("TextLabel", {
+		Parent = element._frame, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(2, 6), Size = UDim2.new(1, -4, 1, -6),
+		Font = Enum.Font.GothamBold, TextSize = 11, Text = string.upper(element.Name),
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+	self.Window:_bind(label, "TextColor3", "Accent")
+	element._titleLabel = label
+	self:_filter()
+	return element
+end
+
+function Tab:CreateDivider()
+	local element = self:_plain("Divider", "", 9)
+	local line = create("Frame", {
+		Parent = element._frame, Position = UDim2.new(0, 0, 0.5, 0),
+		Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0.8,
+	})
+	self.Window:_bind(line, "BackgroundColor3", "Stroke")
+	self:_filter()
+	return element
+end
+
+function Tab:CreateLabel(options)
+	if type(options) == "string" then
+		options = { Name = options }
+	end
+	local element = self:_element("Label", options, 32)
+	self:_label(element, options, 0)
+	element.Set = element.SetTitle
+	return element
+end
+
+function Tab:CreateParagraph(options)
+	options = options or {}
+	local element = self:_element("Paragraph", options, 30)
+	self:_label(element, { Name = element.Name }, 0)
+	local body = create("TextLabel", {
+		Parent = element._stack, LayoutOrder = 2, BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		Font = Enum.Font.Gotham, TextSize = 12, TextWrapped = true, Text = options.Content or "",
+		TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+	}, { padding(0, 12, 10, 12) })
+	self.Window:_bind(body, "TextColor3", "SubText")
+	function element:Set(content)
+		body.Text = tostring(content)
+	end
+	return element
+end
+
+--------------------------------------------------------------------------------
+-- Botão
+--------------------------------------------------------------------------------
+
+function Tab:CreateButton(options)
+	options = options or {}
+	local window = self.Window
+	local element = self:_element("Button", options, 36)
+	self:_label(element, options, 30)
+
+	local arrow = create("TextLabel", {
+		Parent = element._header, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(16, 16),
+		Font = Enum.Font.GothamBold, TextSize = 14, Text = ">",
+	})
+	window:_bind(arrow, "TextColor3", "Accent")
+
+	local hit = create("TextButton", {
+		Parent = element._header, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 5,
+	}, { corner(7) })
+	window:_bind(hit, "BackgroundColor3", "Accent")
+	hit.MouseEnter:Connect(function()
+		tween(hit, 0.15, { BackgroundTransparency = 0.9 })
+	end)
+	hit.MouseLeave:Connect(function()
+		tween(hit, 0.2, { BackgroundTransparency = 1 })
+	end)
+
+	function element:Fire()
+		if not self.Locked then
+			self:_emit()
+		end
+	end
+
+	hit.Activated:Connect(function()
+		hit.BackgroundTransparency = 0.7
+		tween(hit, 0.35, { BackgroundTransparency = 1 })
+		element:Fire()
+	end)
+	return element
+end
+
+--------------------------------------------------------------------------------
+-- Toggle
+--------------------------------------------------------------------------------
+
+function Tab:CreateToggle(options)
+	options = options or {}
+	local window = self.Window
+	local element = self:_element("Toggle", options, 36)
+	self:_label(element, options, 46)
+	element.Value = options.Default == true
+
+	local track = create("Frame", {
+		Parent = element._header, AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(38, 20),
+	}, { corner(10) })
+	local knob = create("Frame", {
+		Parent = track, AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.fromOffset(14, 14),
+		BackgroundColor3 = rgb(255, 255, 255),
+	}, { corner(7) })
+	local hit = create("TextButton", {
+		Parent = element._header, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 5,
+	})
+
+	local function render(animated)
+		local on = element.Value
+		local color = on and window.Theme.Accent or window.Theme.Element
+		local position = UDim2.new(0, on and 21 or 3, 0.5, 0)
+		track.BackgroundTransparency = on and 0.1 or 0.8
+		if animated then
+			tween(track, 0.2, { BackgroundColor3 = color })
+			tween(knob, 0.2, { Position = position })
+		else
+			track.BackgroundColor3 = color
+			knob.Position = position
+		end
+	end
+
+	function element:Set(value, silent)
+		value = value == true
+		if value == self.Value then
+			return
+		end
+		self.Value = value
+		render(true)
+		if not silent then
+			self:_emit(value)
+		end
+	end
+
+	function element:Get()
+		return self.Value
+	end
+
+	hit.Activated:Connect(function()
+		element:Set(not element.Value)
+	end)
+	window:_onTheme(function()
+		render(false)
+	end)
+	return element
+end
+
+--------------------------------------------------------------------------------
+-- Slider
+--------------------------------------------------------------------------------
+
+function Tab:CreateSlider(options)
+	options = options or {}
+	local window = self.Window
+	local element = self:_element("Slider", options, 50)
+	local minimum, maximum = options.Min or 0, options.Max or 100
+	if maximum <= minimum then
+		maximum = minimum + 1
+	end
+	local step = options.Step or 1
+	local suffix = options.Suffix or ""
+
+	local title = create("TextLabel", {
+		Parent = element._header, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -100, 0, 16),
+		Font = Enum.Font.GothamMedium, TextSize = 13, Text = element.Name,
+		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	window:_bind(title, "TextColor3", "Text")
+	element._titleLabel = title
+
+	local box = create("TextBox", {
+		Parent = element._header, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -12, 0, 8), Size = UDim2.fromOffset(70, 16),
+		Font = Enum.Font.GothamMedium, TextSize = 12, ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Right,
+	})
+	window:_bind(box, "TextColor3", "SubText")
+
+	local track = create("Frame", {
+		Parent = element._header, Position = UDim2.fromOffset(12, 34),
+		Size = UDim2.new(1, -24, 0, 5), BackgroundTransparency = 0.82,
+	}, { corner(3) })
+	window:_bind(track, "BackgroundColor3", "Element")
+	local fill = create("Frame", { Parent = track, Size = UDim2.fromScale(0, 1) }, { corner(3) })
+	window:_bind(fill, "BackgroundColor3", "Accent")
+	create("Frame", {
+		Parent = fill, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(1, 0.5),
+		Size = UDim2.fromOffset(12, 12), BackgroundColor3 = rgb(255, 255, 255),
+	}, { corner(6) })
+	local hit = create("TextButton", {
+		Parent = element._header, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(6, 25), Size = UDim2.new(1, -12, 0, 23), ZIndex = 5,
+	})
+
+	local function render()
+		fill.Size = UDim2.fromScale((element.Value - minimum) / (maximum - minimum), 1)
+		box.Text = tostring(element.Value) .. suffix
+	end
+
+	local function normalize(value)
+		return clamp(roundTo(clamp(value, minimum, maximum) - minimum, step) + minimum, minimum, maximum)
+	end
+
+	function element:Set(value, silent)
+		value = tonumber(value)
+		-- rejeita NaN
+		if not value or value ~= value then
+			render()
+			return
+		end
+		value = normalize(value)
+		local changed = value ~= self.Value
+		self.Value = value
+		render()
+		if changed and not silent then
+			self:_emit(value)
+		end
+	end
+
+	function element:Get()
+		return self.Value
+	end
+
+	hit.InputBegan:Connect(function(input)
+		if isPointer(input) and not element.Locked then
+			element._tab._page.ScrollingEnabled = false
+			window:_startDrag(input, function(position)
+				local width = track.AbsoluteSize.X
+				if width > 0 then
+					local alpha = clamp((position.X - track.AbsolutePosition.X) / width, 0, 1)
+					element:Set(minimum + (maximum - minimum) * alpha)
+				end
+			end, function()
+				element._tab._page.ScrollingEnabled = true
+			end)
+		end
+	end)
+
+	box.FocusLost:Connect(function()
+		local typed = string.match(box.Text, "-?%d+%.?%d*")
+		element:Set(typed)
+	end)
+
+	element.Value = normalize(options.Default or minimum)
+	render()
+	return element
+end
+
+--------------------------------------------------------------------------------
+-- Dropdown (simples ou múltiplo, com busca)
+--------------------------------------------------------------------------------
+
+function Tab:CreateDropdown(options)
+	options = options or {}
+	local window = self.Window
+	local element = self:_element("Dropdown", options, 36)
+	self:_label(element, options, 150)
+	local multi = options.Multi == true
+	local items = table.clone(options.Options or {})
+	local selected = {} -- [opção] = true
+
+	local current = create("TextLabel", {
+		Parent = element._header, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -28, 0.5, 0), Size = UDim2.fromOffset(130, 16),
+		Font = Enum.Font.Gotham, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	window:_bind(current, "TextColor3", "SubText")
+	local arrow = create("TextLabel", {
+		Parent = element._header, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(14, 14),
+		Font = Enum.Font.GothamBold, TextSize = 14, Text = "+",
+	})
+	window:_bind(arrow, "TextColor3", "Accent")
+	local hit = create("TextButton", {
+		Parent = element._header, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 5,
+	})
+
+	local drop = create("Frame", {
+		Parent = element._stack, LayoutOrder = 2, BackgroundTransparency = 1, Visible = false,
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+	}, { list(5), padding(0, 10, 10, 10) })
+	local search = create("TextBox", {
+		Parent = drop, LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 0.6,
+		Font = Enum.Font.Gotham, TextSize = 12, PlaceholderText = "Pesquisar...", Text = "",
+		ClearTextOnFocus = false,
+	}, { corner(5) })
+	window:_bind(search, "BackgroundColor3", "Panel")
+	window:_bind(search, "TextColor3", "Text")
+	window:_bind(search, "PlaceholderColor3", "SubText")
+	local scroller = create("ScrollingFrame", {
+		Parent = drop, LayoutOrder = 2, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0),
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 2,
+	}, { list(3) })
+
+	local rows = {}
+
+	local function selectedList()
+		local result = {}
+		for _, item in ipairs(items) do
+			if selected[item] then
+				table.insert(result, item)
+			end
+		end
+		return result
+	end
+
+	local function value()
+		if multi then
+			return selectedList()
+		end
+		return selectedList()[1]
+	end
+
+	local function render()
+		local chosen = selectedList()
+		local names = {}
+		for _, item in ipairs(chosen) do
+			table.insert(names, tostring(item))
+		end
+		current.Text = #names > 0 and table.concat(names, ", ") or "Nenhum"
+		for _, row in ipairs(rows) do
+			local on = selected[row.item] == true
+			row.button.BackgroundColor3 = on and window.Theme.Accent or window.Theme.Element
+			row.button.BackgroundTransparency = on and 0.7 or 0.93
+			row.button.TextColor3 = on and window.Theme.Text or window.Theme.SubText
+		end
+		element.Value = value()
+	end
+
+	local function filter()
+		local query = string.lower(search.Text)
+		local visible = 0
+		for _, row in ipairs(rows) do
+			local match = query == "" or string.find(string.lower(tostring(row.item)), query, 1, true) ~= nil
+			row.button.Visible = match
+			if match then
+				visible = visible + 1
+			end
+		end
+		scroller.Size = UDim2.new(1, 0, 0, math.max(0, math.min(visible, 5) * 29 - 3))
+	end
+
+	local function setOpen(open)
+		drop.Visible = open
+		arrow.Text = open and "-" or "+"
+		if open then
+			search.Text = ""
+			filter()
+		end
+	end
+
+	local function build()
+		for _, row in ipairs(rows) do
+			row.button:Destroy()
+		end
+		rows = {}
+		for index, item in ipairs(items) do
+			local button = create("TextButton", {
+				Parent = scroller, LayoutOrder = index, Size = UDim2.new(1, -4, 0, 26),
+				Font = Enum.Font.Gotham, TextSize = 12, Text = tostring(item),
+			}, { corner(5) })
+			button.Activated:Connect(function()
+				if multi then
+					selected[item] = not selected[item] or nil
+				else
+					selected = { [item] = true }
+					setOpen(false)
+				end
+				render()
+				element:_emit(element.Value)
+			end)
+			table.insert(rows, { item = item, button = button })
+		end
+		filter()
+		render()
+	end
+
+	-- aceita um valor único ou uma lista (no modo Multi)
+	local function assign(newValue)
+		selected = {}
+		local wanted = type(newValue) == "table" and newValue or { newValue }
+		for _, item in ipairs(wanted) do
+			if table.find(items, item) then
+				selected[item] = true
+				if not multi then
+					break
+				end
+			end
+		end
+	end
+
+	function element:Set(newValue, silent)
+		assign(newValue)
+		render()
+		if not silent then
+			self:_emit(self.Value)
+		end
+	end
+
+	function element:Get()
+		return self.Value
+	end
+
+	function element:Refresh(newItems, keepSelection)
+		local previous = selectedList()
+		items = table.clone(newItems or {})
+		assign(keepSelection and previous or nil)
+		build()
+	end
+
+	hit.Activated:Connect(function()
+		setOpen(not drop.Visible)
+	end)
+	search:GetPropertyChangedSignal("Text"):Connect(filter)
+
+	assign(options.Default)
+	build()
+	window:_onTheme(render)
+	return element
+end
+
+--------------------------------------------------------------------------------
+-- Caixa de texto
+--------------------------------------------------------------------------------
+
+function Tab:CreateInput(options)
+	options = options or {}
+	local window = self.Window
+	local element = self:_element("Input", options, 36)
+	self:_label(element, options, 160)
+	element.Value = tostring(options.Default or "")
+
+	local box = create("TextBox", {
+		Parent = element._header, AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(150, 24),
+		BackgroundTransparency = 0.55, Font = Enum.Font.Gotham, TextSize = 12,
+		PlaceholderText = options.Placeholder or "Digite...", Text = element.Value,
+		ClearTextOnFocus = false, ClipsDescendants = true,
+	}, { corner(5), padding(0, 8) })
+	window:_bind(box, "BackgroundColor3", "Panel")
+	window:_bind(box, "TextColor3", "Text")
+	window:_bind(box, "PlaceholderColor3", "SubText")
+
+	function element:Set(text, silent)
+		text = tostring(text or "")
+		if options.Numeric and text ~= "" and not tonumber(text) then
+			box.Text = self.Value
+			return
+		end
+		if options.MaxLength then
+			text = string.sub(text, 1, options.MaxLength)
+		end
+		box.Text = text
+		if text == self.Value then
+			return
+		end
+		self.Value = text
+		if not silent then
+			self:_emit(text)
+		end
+	end
+
+	function element:Get()
+		return self.Value
+	end
+
+	box.FocusLost:Connect(function()
+		element:Set(box.Text)
+	end)
+	return element
+end
+
+--------------------------------------------------------------------------------
+-- Keybind
+--------------------------------------------------------------------------------
+
+local function parseKey(value)
+	if typeof(value) == "EnumItem" then
+		return value
+	end
+	if type(value) == "string" and value ~= "" and value ~= "None" then
+		local ok, key = pcall(function()
+			return Enum.KeyCode[value]
+		end)
+		if ok then
+			return key
+		end
+	end
+	return nil
+end
+
+function Tab:CreateKeybind(options)
+	options = options or {}
+	local window = self.Window
+	local element = self:_element("Keybind", options, 36)
+	self:_label(element, options, 90)
+	element.Value = parseKey(options.Default)
+	element.Mode = options.Mode == "Hold" and "Hold" or "Press"
+	element._held = false
+	element._changed = options.Changed
+
+	local button = create("TextButton", {
+		Parent = element._header, AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(82, 24),
+		BackgroundTransparency = 0.55, Font = Enum.Font.GothamMedium, TextSize = 11,
+	}, { corner(5) })
+	window:_bind(button, "BackgroundColor3", "Panel")
+	window:_bind(button, "TextColor3", "SubText")
+
+	function element:_refresh()
+		if window._capturing == self then
+			button.Text = "..."
+		else
+			button.Text = self.Value and self.Value.Name or "Nenhuma"
+		end
+	end
+
+	function element:Set(key, silent)
+		if self._held then
+			self._held = false
+			safeCall(self._callback, false)
+		end
+		self.Value = parseKey(key)
+		self:_refresh()
+		if not silent then
+			safeCall(self._changed, self.Value)
+			for _, listener in ipairs(self._listeners) do
+				safeCall(listener, self.Value)
+			end
+		end
+	end
+
+	function element:Get()
+		return self.Value
+	end
+
+	button.Activated:Connect(function()
+		window:_cancelCapture()
+		window._capturing = element
+		element:_refresh()
+	end)
+
+	table.insert(window._keybinds, element)
+	element:_refresh()
+	return element
+end
+
+--------------------------------------------------------------------------------
+-- Seletor de cor (quadrado SV, barra de matiz e campo HEX)
+--------------------------------------------------------------------------------
+
+function Tab:CreateColorPicker(options)
+	options = options or {}
+	local window = self.Window
+	local element = self:_element("ColorPicker", options, 36)
+	self:_label(element, options, 50)
+	element.Value = options.Default or rgb(255, 255, 255)
+	local hue, saturation, brightness = element.Value:ToHSV()
+
+	local swatch = create("Frame", {
+		Parent = element._header, AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(34, 20),
+	}, { corner(5) })
+	local hit = create("TextButton", {
+		Parent = element._header, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 5,
+	})
+
+	local panel = create("Frame", {
+		Parent = element._stack, LayoutOrder = 2, BackgroundTransparency = 1, Visible = false,
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+	}, { list(8), padding(2, 12, 12, 12) })
+
+	local square = create("Frame", {
+		Parent = panel, LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 110),
+	}, { corner(6) })
+	create("Frame", {
+		Parent = square, Size = UDim2.fromScale(1, 1), BackgroundColor3 = rgb(255, 255, 255),
+	}, {
+		corner(6),
+		create("UIGradient", { Transparency = NumberSequence.new(0, 1) }),
+	})
+	create("Frame", {
+		Parent = square, Size = UDim2.fromScale(1, 1), BackgroundColor3 = rgb(0, 0, 0), ZIndex = 2,
+	}, {
+		corner(6),
+		create("UIGradient", { Transparency = NumberSequence.new(1, 0), Rotation = 90 }),
+	})
+	local cursor = create("Frame", {
+		Parent = square, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(10, 10), ZIndex = 3,
+		BackgroundColor3 = rgb(255, 255, 255),
+	}, { corner(5), create("UIStroke", { Thickness = 2, Color = rgb(0, 0, 0), Transparency = 0.4 }) })
+	local squareHit = create("TextButton", {
+		Parent = square, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 4,
+	})
+
+	local hueStops = {}
+	for index = 0, 6 do
+		table.insert(hueStops, ColorSequenceKeypoint.new(index / 6, Color3.fromHSV(index / 6, 1, 1)))
+	end
+	local hueBar = create("Frame", {
+		Parent = panel, LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 12),
+		BackgroundColor3 = rgb(255, 255, 255),
+	}, { corner(6), create("UIGradient", { Color = ColorSequence.new(hueStops) }) })
+	local hueCursor = create("Frame", {
+		Parent = hueBar, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(6, 16),
+		BackgroundColor3 = rgb(255, 255, 255),
+	}, { corner(3) })
+	local hueHit = create("TextButton", {
+		Parent = hueBar, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 4,
+	})
+
+	local hexBox = create("TextBox", {
+		Parent = panel, LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 0.55,
+		Font = Enum.Font.Code, TextSize = 13, ClearTextOnFocus = false,
+	}, { corner(5) })
+	window:_bind(hexBox, "BackgroundColor3", "Panel")
+	window:_bind(hexBox, "TextColor3", "Text")
+
+	local function render()
+		swatch.BackgroundColor3 = element.Value
+		square.BackgroundColor3 = Color3.fromHSV(hue, 1, 1)
+		cursor.Position = UDim2.fromScale(saturation, 1 - brightness)
+		hueCursor.Position = UDim2.fromScale(hue, 0.5)
+		hexBox.Text = toHex(element.Value)
+	end
+
+	local function commit(silent)
+		element.Value = Color3.fromHSV(hue, saturation, brightness)
+		render()
+		if not silent then
+			element:_emit(element.Value)
+		end
+	end
+
+	function element:Set(color, silent)
+		if type(color) == "string" then
+			color = fromHex(color)
+		end
+		if typeof(color) ~= "Color3" then
+			render()
+			return
+		end
+		self.Value = color
+		hue, saturation, brightness = color:ToHSV()
+		render()
+		if not silent then
+			self:_emit(color)
+		end
+	end
+
+	function element:Get()
+		return self.Value
+	end
+
+	local function drag(target, apply)
+		return function(input)
+			if not isPointer(input) or element.Locked then
+				return
+			end
+			element._tab._page.ScrollingEnabled = false
+			window:_startDrag(input, function(position)
+				local size = target.AbsoluteSize
+				if size.X > 0 and size.Y > 0 then
+					apply(
+						clamp((position.X - target.AbsolutePosition.X) / size.X, 0, 1),
+						clamp((position.Y - target.AbsolutePosition.Y) / size.Y, 0, 1)
+					)
+					commit()
+				end
+			end, function()
+				element._tab._page.ScrollingEnabled = true
+			end)
+		end
+	end
+
+	squareHit.InputBegan:Connect(drag(square, function(x, y)
+		saturation, brightness = x, 1 - y
+	end))
+	hueHit.InputBegan:Connect(drag(hueBar, function(x)
+		hue = x
+	end))
+	hexBox.FocusLost:Connect(function()
+		element:Set(hexBox.Text)
+	end)
+	hit.Activated:Connect(function()
+		panel.Visible = not panel.Visible
+	end)
+
+	render()
+	return element
+end
+
+--------------------------------------------------------------------------------
+-- Barra de progresso
+--------------------------------------------------------------------------------
+
+function Tab:CreateProgressBar(options)
+	options = options or {}
+	local window = self.Window
+	local element = self:_element("ProgressBar", options, 44)
+
+	local title = create("TextLabel", {
+		Parent = element._header, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -80, 0, 16),
+		Font = Enum.Font.GothamMedium, TextSize = 13, Text = element.Name,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+	window:_bind(title, "TextColor3", "Text")
+	element._titleLabel = title
+	local percent = create("TextLabel", {
+		Parent = element._header, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -12, 0, 7), Size = UDim2.fromOffset(50, 16),
+		Font = Enum.Font.Gotham, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right,
+	})
+	window:_bind(percent, "TextColor3", "SubText")
+	local track = create("Frame", {
+		Parent = element._header, Position = UDim2.fromOffset(12, 30),
+		Size = UDim2.new(1, -24, 0, 6), BackgroundTransparency = 0.82,
+	}, { corner(3) })
+	window:_bind(track, "BackgroundColor3", "Element")
+	local fill = create("Frame", { Parent = track, Size = UDim2.fromScale(0, 1) }, { corner(3) })
+	window:_bind(fill, "BackgroundColor3", "Accent")
+
+	-- value vai de 0 a 1
+	function element:Set(value)
+		value = tonumber(value) or 0
+		if value ~= value then
+			value = 0
+		end
+		self.Value = clamp(value, 0, 1)
+		percent.Text = math.floor(self.Value * 100 + 0.5) .. "%"
+		tween(fill, 0.2, { Size = UDim2.fromScale(self.Value, 1) })
+	end
+
+	function element:Get()
+		return self.Value
+	end
+
+	element:Set(options.Default or 0)
+	return element
+end
+
+--------------------------------------------------------------------------------
+-- Abas
+--------------------------------------------------------------------------------
+
+-- Esconde o que não bate com a pesquisa do topo.
+function Tab:_filter()
+	local query = self.Window._query
+	for _, element in ipairs(self._elements) do
+		local match = query == ""
+		if not match and element.Kind ~= "Section" and element.Kind ~= "Divider" then
+			match = string.find(string.lower(element.Name), query, 1, true) ~= nil
+		end
+		element._frame.Visible = match and not element._hidden
+	end
+end
+
+function Tab:Select()
+	local window = self.Window
+	window:_cancelCapture()
+	window:_hideTooltip()
+	window.ActiveTab = self
+	for _, tab in ipairs(window.Tabs) do
+		tab._page.Visible = tab == self
+		tab._render()
+	end
+	self:_filter()
+end
+
+function Window:CreateTab(options)
+	if type(options) == "string" then
+		options = { Name = options }
+	end
+	options = options or {}
+	local tab = setmetatable({
+		Window = self,
+		Name = options.Name or ("Aba " .. (#self.Tabs + 1)),
+		_elements = {},
+		_order = 0,
+	}, Tab)
+
+	local button = create("TextButton", {
+		Parent = self._tabList, LayoutOrder = #self.Tabs + 1, Size = UDim2.new(1, 0, 0, 32),
+	}, { corner(6) })
+	local marker = create("Frame", {
+		Parent = button, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0),
+		Size = UDim2.fromOffset(3, 16),
+	}, { corner(2) })
+	local textStart = 12
+	if options.Icon then
+		-- Icon é um asset id: "rbxassetid://..."
+		local icon = create("ImageLabel", {
+			Parent = button, BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 8),
+			Size = UDim2.fromOffset(16, 16), Image = options.Icon,
+		})
+		self:_bind(icon, "ImageColor3", "Text")
+		textStart = 32
+	end
+	local label = create("TextLabel", {
+		Parent = button, BackgroundTransparency = 1, Position = UDim2.fromOffset(textStart, 0),
+		Size = UDim2.new(1, -textStart - 4, 1, 0), Font = Enum.Font.GothamMedium, TextSize = 12,
+		Text = tab.Name, TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+
+	tab._page = create("ScrollingFrame", {
+		Parent = self._pages, Visible = false, BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1), CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 3,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+	}, { list(6), padding(8, 10, 8, 8) })
+	self:_bind(tab._page, "ScrollBarImageColor3", "Accent")
+
+	tab._render = function()
+		local active = self.ActiveTab == tab
+		button.BackgroundColor3 = self.Theme.Accent
+		button.BackgroundTransparency = active and 0.82 or 1
+		marker.BackgroundColor3 = self.Theme.Accent
+		marker.Visible = active
+		label.TextColor3 = active and self.Theme.Text or self.Theme.SubText
+	end
+
+	button.Activated:Connect(function()
+		tab:Select()
+	end)
+
+	table.insert(self.Tabs, tab)
+	self:_onTheme(tab._render)
+	if not self.ActiveTab then
+		tab:Select()
+	end
+	return tab
+end
+
+--------------------------------------------------------------------------------
+-- Configurações: exportar, importar e guardar em perfis
+--------------------------------------------------------------------------------
+
+function Window:ExportConfig()
+	local data = {}
+	for flag, element in pairs(self._flagged) do
+		local kind = element.Kind
+		if kind == "ColorPicker" then
+			data[flag] = toHex(element.Value)
+		elseif kind == "Keybind" then
+			data[flag] = element.Value and element.Value.Name or "None"
+		elseif kind == "Toggle" or kind == "Slider" or kind == "Input" or kind == "Dropdown" then
+			data[flag] = element.Value
+		end
+	end
+	return HttpService:JSONEncode({ theme = self.ThemeName, flags = data })
+end
+
+function Window:ImportConfig(json)
+	local ok, data = pcall(HttpService.JSONDecode, HttpService, json)
+	if not ok or type(data) ~= "table" or type(data.flags) ~= "table" then
+		return false, "configuração inválida"
+	end
+	if type(data.theme) == "string" and Themes[data.theme] then
+		self:SetTheme(data.theme)
+	end
+	local failed = {}
+	for flag, value in pairs(data.flags) do
+		local element = self._flagged[flag]
+		if element and element.Set then
+			local applied = pcall(element.Set, element, value)
+			if not applied then
+				table.insert(failed, flag)
+			end
+		end
+	end
+	if #failed > 0 then
+		return false, "falha em: " .. table.concat(failed, ", ")
+	end
+	return true
+end
+
+-- Perfis ficam na memória desta sessão (um LocalScript comum não grava arquivos).
+function Window:SaveProfile(name)
+	self._profiles[name] = self:ExportConfig()
+end
+
+function Window:LoadProfile(name)
+	local json = self._profiles[name]
+	if not json then
+		return false, "perfil não encontrado"
+	end
+	return self:ImportConfig(json)
+end
+
+-- Aba pronta com tema, Chroma, tecla e importação/exportação.
+function Window:CreateSettingsTab(name)
+	local tab = self:CreateTab({ Name = name or "Ajustes" })
+	local themeNames = {}
+	for themeName in pairs(Themes) do
+		table.insert(themeNames, themeName)
+	end
+	table.sort(themeNames)
+
+	tab:CreateSection("Aparência")
+	tab:CreateDropdown({
+		Name = "Tema", Options = themeNames, Default = self.ThemeName,
+		Callback = function(value)
+			local chroma = self._chromaEnabled
+			self:SetChroma(false)
+			self:SetTheme(value)
+			self:SetChroma(chroma)
+		end,
+	})
+	tab:CreateToggle({
+		Name = "Modo Chroma", Description = "Destaque em arco-íris",
+		Default = self._chromaEnabled,
+		Callback = function(value)
+			self:SetChroma(value)
+		end,
+	})
+	tab:CreateSlider({
+		Name = "Velocidade do Chroma", Min = 1, Max = 50, Default = 12,
+		Callback = function(value)
+			self._chromaSpeed = value / 100
+		end,
+	})
+
+	tab:CreateSection("Interface")
+	tab:CreateKeybind({
+		Name = "Tecla para abrir e fechar", Default = self.ToggleKey,
+		Changed = function(key)
+			self:SetToggleKey(key)
+		end,
+	})
+
+	tab:CreateSection("Configuração")
+	local box = tab:CreateInput({ Name = "JSON", Placeholder = "cole aqui" })
+	tab:CreateButton({
+		Name = "Exportar para a caixa",
+		Callback = function()
+			box:Set(self:ExportConfig(), true)
+			self:Notify({ Title = "Exportado", Content = "Copie o texto da caixa JSON.", Type = "success" })
+		end,
+	})
+	tab:CreateButton({
+		Name = "Importar da caixa",
+		Callback = function()
+			local ok, message = self:ImportConfig(box:Get())
+			self:Notify({
+				Title = ok and "Importado" or "Erro",
+				Content = ok and "Configuração aplicada." or message,
+				Type = ok and "success" or "error",
+			})
+		end,
+	})
+	tab:CreateButton({
+		Name = "Fechar a interface",
+		Callback = function()
+			self:Dialog({
+				Title = "Fechar o Chroma Client?",
+				Content = "A interface será removida.",
+				Buttons = {
+					{ Name = "Cancelar" },
+					{ Name = "Fechar", Primary = true, Callback = function()
+						self:Destroy()
+					end },
+				},
+			})
+		end,
+	})
+	return tab
+end
+
+--------------------------------------------------------------------------------
+-- Entrada global: um único conjunto de conexões por janela
+--------------------------------------------------------------------------------
+
+function Window:_connectInput()
+	self._maid:Give(UserInputService.InputBegan:Connect(function(input, processed)
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			local capturing = self._capturing
+			if capturing then
+				self._capturing = nil
+				if input.KeyCode == Enum.KeyCode.Escape then
+					capturing:_refresh()
+				elseif input.KeyCode == Enum.KeyCode.Backspace then
+					capturing:Set(nil)
+				else
+					capturing:Set(input.KeyCode)
+				end
+				return
+			end
+			if processed or UserInputService:GetFocusedTextBox() then
+				return
+			end
+			if input.KeyCode == self.ToggleKey then
+				self:Toggle()
+				return
+			end
+			for _, element in ipairs(self._keybinds) do
+				if element.Value == input.KeyCode and not element.Locked then
+					if element.Mode == "Hold" then
+						element._held = true
+						safeCall(element._callback, true)
+					else
+						safeCall(element._callback, element.Value)
+					end
+				end
+			end
+		end
+	end))
+
+	self._maid:Give(UserInputService.InputChanged:Connect(function(input)
+		local drag = self._drag
+		if not drag or not isMovement(input) then
+			return
+		end
+		-- no toque, só o dedo que começou o arrasto conta
+		if drag.input.UserInputType == Enum.UserInputType.Touch and input ~= drag.input then
+			return
+		end
+		drag.update(input.Position)
+	end))
+
+	self._maid:Give(UserInputService.InputEnded:Connect(function(input)
+		local drag = self._drag
+		if drag and (input == drag.input or input.UserInputType == Enum.UserInputType.MouseButton1) then
+			self._drag = nil
+			if drag.finish then
+				drag.finish()
+			end
+		end
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			for _, element in ipairs(self._keybinds) do
+				if element._held and element.Value == input.KeyCode then
+					element._held = false
+					safeCall(element._callback, false)
+				end
+			end
+		end
+	end))
+
+	self._maid:Give(UserInputService.WindowFocusReleased:Connect(function()
+		self:_releaseHolds()
+		local drag = self._drag
+		self._drag = nil
+		if drag and drag.finish then
+			drag.finish()
+		end
+	end))
+end
+
+--------------------------------------------------------------------------------
+-- CreateWindow
+--------------------------------------------------------------------------------
+
+function Chroma:CreateWindow(options)
+	options = options or {}
+	local player = Players.LocalPlayer
+	assert(player, "[Chroma Client] precisa rodar em um LocalScript (cliente)")
+	local playerGui = player:WaitForChild("PlayerGui")
+
+	local size = options.Size or Vector2.new(626, 553)
+	local window = setmetatable({
+		Theme = table.clone(Themes[options.Theme] or Themes.Oceano),
+		ThemeName = Themes[options.Theme] and options.Theme or "Oceano",
+		ToggleKey = options.ToggleKey or Enum.KeyCode.RightShift,
+		OnClose = options.OnClose,
+		Visible = true,
+		Minimized = false,
+		Tabs = {},
+		Create = {},
+		_maid = Maid.new(),
+		_size = size,
+		_resizable = options.Resizable ~= false,
+		_bindings = {},
+		_refreshers = {},
+		_keybinds = {},
+		_flagged = {},
+		_profiles = {},
+		_query = "",
+		_notifyOrder = 0,
+		_chromaEnabled = false,
+		_destroyed = false,
+	}, Window)
+
+	-- permite também Window.Create:Tab(...), Window.Create:Notify(...)
+	function window.Create.Tab(_, tabOptions)
+		return window:CreateTab(tabOptions)
+	end
+	function window.Create.Notify(_, notifyOptions)
+		return window:Notify(notifyOptions)
+	end
+	function window.Create.Dialog(_, dialogOptions)
+		return window:Dialog(dialogOptions)
+	end
+
+	local guiName = options.Name or "ChromaClient"
+	local old = playerGui:FindFirstChild(guiName)
+	if old then
+		-- executar de novo substitui a janela anterior em vez de empilhar
+		for _, other in ipairs(table.clone(Chroma.Windows)) do
+			if other._gui == old then
+				other:Destroy()
+			end
+		end
+		old:Destroy()
+	end
+
+	local gui = create("ScreenGui", {
+		Name = guiName, ResetOnSpawn = false, IgnoreGuiInset = true,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 100,
+	})
+	window._gui = window._maid:Give(gui)
+
+	local root = create("Frame", {
+		Parent = gui, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(size.X, size.Y),
+	})
+	window._root = root
+	local scale = create("UIScale", { Parent = root })
+	window._scale = scale
+	-- escala de abertura fica num quadro interno para não brigar com a escala da tela
+	local shell = create("Frame", {
+		Parent = root, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromScale(1, 1), BackgroundColor3 = rgb(255, 255, 255),
+		BackgroundTransparency = 0.04,
+	}, { corner(10) })
+	root.BackgroundTransparency = 1
+	window._introScale = create("UIScale", { Parent = shell })
+	window._frameGradient = create("UIGradient", { Parent = shell, Rotation = 90 })
+	local shellStroke = create("UIStroke", { Parent = shell, Thickness = 1, Transparency = 0.55 })
+	window:_bind(shellStroke, "Color", "Accent")
+
+	-- barra do topo (54 px, como na referência)
+	local topbar = create("TextButton", {
+		Parent = shell, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 54),
+	})
+	window._title = create("TextLabel", {
+		Parent = topbar, BackgroundTransparency = 1, Position = UDim2.fromOffset(16, 10),
+		Size = UDim2.new(1, -280, 0, 18), Font = Enum.Font.GothamBold, TextSize = 16,
+		Text = options.Title or "Chroma Client", TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	window:_bind(window._title, "TextColor3", "Text")
+	window._subtitle = create("TextLabel", {
+		Parent = topbar, BackgroundTransparency = 1, Position = UDim2.fromOffset(16, 30),
+		Size = UDim2.new(1, -280, 0, 14), Font = Enum.Font.Gotham, TextSize = 11,
+		Text = options.Subtitle or ("v" .. Chroma.Version), TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	window:_bind(window._subtitle, "TextColor3", "SubText")
+
+	local searchBox = create("TextBox", {
+		Parent = topbar, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -80, 0.5, 0),
+		Size = UDim2.fromOffset(170, 28), BackgroundTransparency = 0.55, Font = Enum.Font.Gotham,
+		TextSize = 12, PlaceholderText = "Pesquisar na aba...", Text = "", ClearTextOnFocus = false,
+	}, { corner(6), padding(0, 10) })
+	window:_bind(searchBox, "BackgroundColor3", "Panel")
+	window:_bind(searchBox, "TextColor3", "Text")
+	window:_bind(searchBox, "PlaceholderColor3", "SubText")
+	searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+		window._query = string.lower(searchBox.Text)
+		if window.ActiveTab then
+			window.ActiveTab:_filter()
+		end
+	end)
+
+	local function topButton(text, offset, onClick)
+		local button = create("TextButton", {
+			Parent = topbar, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, offset, 0.5, 0),
+			Size = UDim2.fromOffset(28, 28), BackgroundTransparency = 0.9,
+			Font = Enum.Font.GothamBold, TextSize = 14, Text = text,
+		}, { corner(6) })
+		window:_bind(button, "BackgroundColor3", "Element")
+		window:_bind(button, "TextColor3", "Text")
+		button.Activated:Connect(onClick)
+		return button
+	end
+	topButton("-", -44, function()
+		window:SetMinimized(not window.Minimized)
+	end)
+	topButton("X", -10, function()
+		window:SetVisible(false)
+		window:Notify({
+			Title = "Interface oculta",
+			Content = "Use a tecla ou o botão CC para reabrir.",
+		})
+	end)
+
+	-- corpo: lateral de 144 px + painel principal, margens de 9 px
+	local body = create("Frame", {
+		Parent = shell, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(9, 54), Size = UDim2.new(1, -18, 1, -63),
+	})
+	window._body = body
+	local sidebar = create("Frame", { Parent = body, Size = UDim2.new(0, 144, 1, 0) }, { corner(5) })
+	window:_bind(sidebar, "BackgroundColor3", "Panel")
+	window:_bind(sidebar, "BackgroundTransparency", "PanelTransparency")
+	window._tabList = create("ScrollingFrame", {
+		Parent = sidebar, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, -52),
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 0,
+	}, { list(4), padding(8, 6) })
+
+	local profile = create("Frame", {
+		Parent = sidebar, BackgroundTransparency = 1,
+		Position = UDim2.new(0, 0, 1, -50), Size = UDim2.new(1, 0, 0, 50),
+	})
+	create("ImageLabel", {
+		Parent = profile, Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(30, 30),
+		BackgroundTransparency = 0.8,
+		Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(player.UserId) .. "&w=48&h=48",
+	}, { corner(15) })
+	local who = create("TextLabel", {
+		Parent = profile, BackgroundTransparency = 1, Position = UDim2.fromOffset(46, 0),
+		Size = UDim2.new(1, -52, 1, 0), Font = Enum.Font.GothamMedium, TextSize = 11,
+		Text = player.DisplayName, TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	window:_bind(who, "TextColor3", "SubText")
+
+	local main = create("Frame", {
+		Parent = body, Position = UDim2.fromOffset(151, 0), Size = UDim2.new(1, -151, 1, 0),
+		ClipsDescendants = true,
+	}, { corner(5) })
+	window:_bind(main, "BackgroundColor3", "Panel")
+	window:_bind(main, "BackgroundTransparency", "PanelTransparency")
+	window._pages = main
+
+	-- alça de redimensionar (canto inferior direito)
+	local handle = create("TextButton", {
+		Parent = shell, AnchorPoint = Vector2.new(1, 1), Position = UDim2.fromScale(1, 1),
+		Size = UDim2.fromOffset(16, 16), BackgroundTransparency = 1, ZIndex = 10,
+		Font = Enum.Font.GothamBold, TextSize = 12, Text = "//", Visible = window._resizable,
+	})
+	window:_bind(handle, "TextColor3", "SubText")
+	window._resizeHandle = handle
+
+	-- camadas fora da janela: notificações, dica e botão de reabrir
+	window._notifications = create("Frame", {
+		Parent = gui, AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -14, 1, -14),
+		Size = UDim2.new(0, 280, 1, -28), BackgroundTransparency = 1,
+	}, {
+		create("UIListLayout", {
+			Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
+			VerticalAlignment = Enum.VerticalAlignment.Bottom,
+		}),
+	})
+	window._tooltip = create("TextLabel", {
+		Parent = gui, Visible = false, ZIndex = 100, AutomaticSize = Enum.AutomaticSize.XY,
+		Size = UDim2.fromOffset(0, 0), Font = Enum.Font.Gotham, TextSize = 12,
+	}, { corner(5), padding(5, 8) })
+	window:_bind(window._tooltip, "BackgroundColor3", "Popup")
+	window:_bind(window._tooltip, "TextColor3", "Text")
+
+	local opener = create("TextButton", {
+		Parent = gui, Position = UDim2.new(0, 12, 0.5, -22), Size = UDim2.fromOffset(44, 44),
+		Font = Enum.Font.GothamBlack, TextSize = 15, Text = "CC",
+	}, { corner(22) })
+	window:_bind(opener, "BackgroundColor3", "Popup")
+	window:_bind(opener, "TextColor3", "Accent")
+	opener.Activated:Connect(function()
+		window:Toggle()
+	end)
+
+	-- mover pela barra do topo
+	topbar.InputBegan:Connect(function(input)
+		if not isPointer(input) then
+			return
+		end
+		local start, origin = input.Position, root.Position
+		window:_startDrag(input, function(position)
+			local delta = position - start
+			root.Position = UDim2.new(
+				origin.X.Scale, origin.X.Offset + delta.X,
+				origin.Y.Scale, origin.Y.Offset + delta.Y
+			)
+		end)
+	end)
+
+	handle.InputBegan:Connect(function(input)
+		if not isPointer(input) or window.Minimized then
+			return
+		end
+		local start, origin, startSize = input.Position, root.Position, window._size
+		window:_startDrag(input, function(position)
+			local factor = scale.Scale
+			local delta = position - start
+			local width = clamp(startSize.X + delta.X / factor, 500, 900)
+			local height = clamp(startSize.Y + delta.Y / factor, 340, 760)
+			window._size = Vector2.new(width, height)
+			root.Size = UDim2.fromOffset(width, height)
+			-- o canto de cima à esquerda fica parado
+			root.Position = UDim2.new(
+				origin.X.Scale, origin.X.Offset + (width - startSize.X) * factor / 2,
+				origin.Y.Scale, origin.Y.Offset + (height - startSize.Y) * factor / 2
+			)
+		end)
+	end)
+
+	-- encolhe em telas pequenas (celular)
+	local camera = workspace.CurrentCamera
+	if camera then
+		local function fit()
+			local viewport = camera.ViewportSize
+			if viewport.X > 0 and viewport.Y > 0 then
+				scale.Scale = math.min(1, (viewport.X - 20) / size.X, (viewport.Y - 20) / size.Y)
+			end
+		end
+		fit()
+		window._maid:Give(camera:GetPropertyChangedSignal("ViewportSize"):Connect(fit))
+	end
+
+	window:_applyTheme()
+	window:_connectInput()
+	gui.Parent = playerGui
+	table.insert(Chroma.Windows, window)
+	window:SetVisible(true)
+	if options.Chroma then
+		window:SetChroma(true)
+	end
+	return window
+end
+
+function Chroma:Destroy()
+	for _, window in ipairs(table.clone(Chroma.Windows)) do
+		window:Destroy()
+	end
+end
+
+return Chroma
