@@ -1,0 +1,1276 @@
+--[[
+    ╔══════════════════════════════════════════════════════════════╗
+    ║                    CHROMA CLIENT v1.0                        ║
+    ║              LibraryUI para Roblox (Lua/Luau)                ║
+    ╠══════════════════════════════════════════════════════════════╣
+    ║  Carregar:                                                   ║
+    ║    loadstring(game:HttpGet("URL_AQUI"))()                    ║
+    ║                                                              ║
+    ║  API:                                                        ║
+    ║    local Chroma = loadstring(...)()                          ║
+    ║    local Win = Chroma:CreateWindow({Name = "Chroma Client"}) ║
+    ║    local Tab = Win:CreateTab({Name = "Main"})                ║
+    ║    Tab:CreateSection("Section")                              ║
+    ║    Tab:CreateButton({Name=..., Callback=...})                ║
+    ║    Tab:CreateToggle({Name=..., Flag=..., Callback=...})      ║
+    ║    Tab:CreateSlider({Name=..., Min=..., Max=..., Callback=...})║
+    ║    Tab:CreateDropdown({Name=..., Options={...}, Callback=...}) ║
+    ║    Tab:CreateTextBox({Name=..., Callback=...})               ║
+    ║    Tab:CreateKeybind({Name=..., Callback=...})               ║
+    ║    Tab:CreateColorPicker({Name=..., Callback=...})           ║
+    ║    Tab:CreateLabel({Text=...})                               ║
+    ║    Chroma:Notify(title, msg)                                 ║
+    ╚══════════════════════════════════════════════════════════════╝
+--]]
+
+local Players          = game:GetService("Players")
+local TweenService     = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui          = game:GetService("CoreGui")
+local HttpService      = game:GetService("HttpService")
+
+local LocalPlayer = Players.LocalPlayer
+
+--=====================================================================
+-- TEMA (baseado na referência)
+--=====================================================================
+local Theme = {
+    TopBar      = Color3.fromRGB(22, 32, 64),      -- azul escuro do topo
+    Sidebar     = Color3.fromRGB(26, 31, 46),      -- sidebar escura
+    Content     = Color3.fromRGB(34, 39, 54),      -- área principal
+    Item        = Color3.fromRGB(40, 46, 64),
+    ItemHover   = Color3.fromRGB(50, 58, 82),
+    Border      = Color3.fromRGB(48, 56, 80),      -- linhas finas
+    Text        = Color3.fromRGB(235, 240, 250),
+    SubText     = Color3.fromRGB(150, 160, 185),
+    Accent      = Color3.fromRGB(65, 130, 255),    -- azul accent
+    AccentDark  = Color3.fromRGB(45, 95, 200),
+    Success     = Color3.fromRGB(60, 200, 120),
+    Danger      = Color3.fromRGB(230, 75, 75),
+    Warning     = Color3.fromRGB(255, 180, 60),
+    Font        = Enum.Font.Gotham,
+    FontBold    = Enum.Font.GothamBold,
+    FontMedium  = Enum.Font.GothamMedium,
+}
+
+--=====================================================================
+-- UTILITÁRIOS
+--=====================================================================
+local function new(class, props, children)
+    local inst = Instance.new(class)
+    for k, v in pairs(props or {}) do inst[k] = v end
+    for _, c in ipairs(children or {}) do c.Parent = inst end
+    return inst
+end
+
+local function tw(inst, time, props, style, dir)
+    local t = TweenService:Create(inst,
+        TweenInfo.new(time or 0.18, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out),
+        props)
+    t:Play()
+    return t
+end
+
+local function corner(parent, r)
+    return new("UICorner", {CornerRadius = UDim.new(0, r or 6), Parent = parent})
+end
+
+local function stroke(parent, color, thickness)
+    return new("UIStroke", {
+        Color = color or Theme.Border,
+        Thickness = thickness or 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        Parent = parent,
+    })
+end
+
+local function pad(parent, t, r, b, l)
+    return new("UIPadding", {
+        PaddingTop    = UDim.new(0, t or 0),
+        PaddingRight  = UDim.new(0, r or 0),
+        PaddingBottom = UDim.new(0, b or 0),
+        PaddingLeft   = UDim.new(0, l or 0),
+        Parent = parent,
+    })
+end
+
+local function dragify(frame, target)
+    target = target or frame
+    local dragging, dragInput, dragStart, startPos
+
+    frame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = target.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+
+    frame.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and input == dragInput then
+            local delta = input.Position - dragStart
+            target.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+end
+
+--=====================================================================
+-- ROOT INSTANCE
+--=====================================================================
+local Chroma = {}
+Chroma.Flags = {}
+Chroma.Windows = {}
+Chroma.Connections = {}
+
+pcall(function()
+    local old = CoreGui:FindFirstChild("ChromaClient")
+    if old then old:Destroy() end
+end)
+
+Chroma.ParentGui = new("ScreenGui", {
+    Name = "ChromaClient",
+    ResetOnSpawn = false,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    IgnoreGuiInset = true,
+    Parent = (function()
+        local ok, res = pcall(function() return CoreGui end)
+        if ok and res then return CoreGui end
+        return LocalPlayer:WaitForChild("PlayerGui")
+    end)(),
+})
+
+--=====================================================================
+-- NOTIFICAÇÕES
+--=====================================================================
+function Chroma:Notify(title, message, duration)
+    duration = duration or 4
+    local holder = new("Frame", {
+        Size = UDim2.new(0, 300, 0, 0),
+        Position = UDim2.new(1, -16, 1, -16),
+        AnchorPoint = Vector2.new(1, 1),
+        BackgroundTransparency = 1,
+        Parent = Chroma.ParentGui,
+    })
+
+    local box = new("Frame", {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundColor3 = Theme.Content,
+        BorderSizePixel = 0,
+        Parent = holder,
+    })
+    corner(box, 8)
+    stroke(box, Theme.Border, 1)
+
+    new("Frame", {
+        Size = UDim2.new(0, 3, 1, 0),
+        BackgroundColor3 = Theme.Accent,
+        BorderSizePixel = 0,
+        Parent = box,
+    })
+
+    new("TextLabel", {
+        Size = UDim2.new(1, -24, 0, 22),
+        Position = UDim2.new(0, 14, 0, 8),
+        BackgroundTransparency = 1,
+        Text = title or "Chroma",
+        TextColor3 = Theme.Text,
+        Font = Theme.FontBold,
+        TextSize = 15,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = box,
+    })
+
+    new("TextLabel", {
+        Size = UDim2.new(1, -24, 0, 36),
+        Position = UDim2.new(0, 14, 0, 30),
+        BackgroundTransparency = 1,
+        Text = message or "",
+        TextColor3 = Theme.SubText,
+        Font = Theme.Font,
+        TextSize = 13,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+        Parent = box,
+    })
+
+    tw(holder, 0.25, {Size = UDim2.new(0, 300, 0, 76)})
+    task.delay(duration, function()
+        tw(holder, 0.2, {Size = UDim2.new(0, 300, 0, 0)})
+        task.wait(0.25)
+        holder:Destroy()
+    end)
+end
+
+--=====================================================================
+-- WINDOW
+--=====================================================================
+local Window = {}
+Window.__index = Window
+
+function Chroma:CreateWindow(cfg)
+    cfg = cfg or {}
+    local name     = cfg.Name or "Chroma Client"
+    local subtitle = cfg.Subtitle or "v1.0"
+    local size     = cfg.Size or UDim2.new(0, 620, 0, 420)
+    local toggleKey= cfg.ToggleKey or Enum.KeyCode.RightShift
+
+    local win = setmetatable({
+        Name = name, Subtitle = subtitle,
+        Tabs = {}, CurrentTab = nil,
+        Flags = Chroma.Flags,
+        ToggleKey = toggleKey,
+        Minimized = false, Closed = false,
+    }, Window)
+
+    -- Holder externo
+    local holder = new("Frame", {
+        Name = "ChromaWindow_" .. name,
+        Size = size,
+        Position = UDim2.new(0.5, 0, 0.5, 0),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        BackgroundTransparency = 1,
+        Parent = Chroma.ParentGui,
+    })
+    win.Holder = holder
+
+    -- Main (com borda externa)
+    local main = new("Frame", {
+        Name = "Main",
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundColor3 = Theme.Sidebar,
+        BorderSizePixel = 0,
+        ClipsDescendants = true,
+        Parent = holder,
+    })
+    corner(main, 8)
+    stroke(main, Theme.Border, 1)
+    win.Main = main
+
+    --========== TOP BAR ==========
+    local topBar = new("Frame", {
+        Name = "TopBar",
+        Size = UDim2.new(1, 0, 0, 34),
+        Position = UDim2.new(0, 0, 0, 0),
+        BackgroundColor3 = Theme.TopBar,
+        BorderSizePixel = 0,
+        Parent = main,
+    })
+    win.TopBar = topBar
+
+    -- Linha inferior do topbar
+    new("Frame", {
+        Size = UDim2.new(1, 0, 0, 1),
+        Position = UDim2.new(0, 0, 1, 0),
+        BackgroundColor3 = Theme.Border,
+        BorderSizePixel = 0,
+        Parent = topBar,
+    })
+
+    -- Nome do cliente no topbar
+    new("TextLabel", {
+        Size = UDim2.new(0, 200, 1, 0),
+        Position = UDim2.new(0, 14, 0, 0),
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = Theme.Text,
+        Font = Theme.FontBold,
+        TextSize = 14,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = topBar,
+    })
+
+    -- Subtítulo
+    new("TextLabel", {
+        Size = UDim2.new(0, 100, 1, 0),
+        Position = UDim2.new(0, 14 + #name*8 + 8, 0, 0),
+        BackgroundTransparency = 1,
+        Text = subtitle,
+        TextColor3 = Theme.SubText,
+        Font = Theme.Font,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = topBar,
+    })
+
+    -- Botão minimizar
+    local minimizeBtn = new("TextButton", {
+        Size = UDim2.new(0, 34, 1, 0),
+        Position = UDim2.new(1, -72, 0, 0),
+        BackgroundTransparency = 1,
+        Text = "—",
+        TextColor3 = Theme.SubText,
+        Font = Theme.FontBold,
+        TextSize = 16,
+        Parent = topBar,
+    })
+
+    -- Botão fechar
+    local closeBtn = new("TextButton", {
+        Size = UDim2.new(0, 34, 1, 0),
+        Position = UDim2.new(1, -34, 0, 0),
+        BackgroundTransparency = 1,
+        Text = "✕",
+        TextColor3 = Theme.SubText,
+        Font = Theme.FontBold,
+        TextSize = 14,
+        Parent = topBar,
+    })
+
+    closeBtn.MouseEnter:Connect(function() tw(closeBtn, 0.1, {TextColor3 = Theme.Danger}) end)
+    closeBtn.MouseLeave:Connect(function() tw(closeBtn, 0.1, {TextColor3 = Theme.SubText}) end)
+    minimizeBtn.MouseEnter:Connect(function() tw(minimizeBtn, 0.1, {TextColor3 = Theme.Text}) end)
+    minimizeBtn.MouseLeave:Connect(function() tw(minimizeBtn, 0.1, {TextColor3 = Theme.SubText}) end)
+
+    closeBtn.MouseButton1Click:Connect(function()
+        win.Closed = true
+        tw(holder, 0.2, {Size = UDim2.new(0, 0, 0, 0)})
+        task.wait(0.22)
+        holder:Destroy()
+    end)
+
+    --========== BODY ==========
+    local body = new("Frame", {
+        Name = "Body",
+        Size = UDim2.new(1, 0, 1, -34),
+        Position = UDim2.new(0, 0, 0, 34),
+        BackgroundTransparency = 1,
+        Parent = main,
+    })
+
+    -- Sidebar
+    local sidebar = new("Frame", {
+        Name = "Sidebar",
+        Size = UDim2.new(0, 130, 1, 0),
+        Position = UDim2.new(0, 0, 0, 0),
+        BackgroundColor3 = Theme.Sidebar,
+        BorderSizePixel = 0,
+        Parent = body,
+    })
+    win.Sidebar = sidebar
+
+    -- Linha vertical separadora
+    new("Frame", {
+        Size = UDim2.new(0, 1, 1, 0),
+        Position = UDim2.new(1, 0, 0, 0),
+        BackgroundColor3 = Theme.Border,
+        BorderSizePixel = 0,
+        Parent = sidebar,
+    })
+
+    -- Container das tabs
+    local tabList = new("Frame", {
+        Name = "TabList",
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Parent = sidebar,
+    })
+    pad(tabList, 8, 6, 8, 6)
+    new("UIListLayout", {
+        FillDirection = Enum.FillDirection.Vertical,
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 4),
+        Parent = tabList,
+    })
+    win.TabList = tabList
+
+    -- Área de conteúdo
+    local content = new("Frame", {
+        Name = "Content",
+        Size = UDim2.new(1, -130, 1, 0),
+        Position = UDim2.new(0, 130, 0, 0),
+        BackgroundColor3 = Theme.Content,
+        BorderSizePixel = 0,
+        Parent = body,
+    })
+    win.Content = content
+
+    -- ScrollFrame global do conteúdo
+    local scroll = new("ScrollingFrame", {
+        Name = "Scroll",
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        CanvasSize = UDim2.new(0, 0, 0, 0),
+        ScrollBarThickness = 4,
+        ScrollBarImageColor3 = Theme.Border,
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        Parent = content,
+    })
+    pad(scroll, 10, 10, 10, 10)
+    new("UIListLayout", {
+        FillDirection = Enum.FillDirection.Vertical,
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 6),
+        Parent = scroll,
+    })
+    win.Scroll = scroll
+
+    -- Drag no topbar
+    dragify(topBar, holder)
+
+    -- Toggle key
+    UserInputService.InputBegan:Connect(function(input, gpe)
+        if gpe then return end
+        if input.KeyCode == win.ToggleKey and not win.Closed then
+            holder.Visible = not holder.Visible
+        end
+    end)
+
+    -- Minimizar
+    minimizeBtn.MouseButton1Click:Connect(function()
+        win.Minimized = not win.Minimized
+        if win.Minimized then
+            tw(body, 0.15, {Size = UDim2.new(1, 0, 0, 0)})
+            tw(holder, 0.15, {Size = UDim2.new(0, size.X.Offset, 0, 34)})
+        else
+            tw(body, 0.15, {Size = UDim2.new(1, 0, 1, -34)})
+            tw(holder, 0.15, {Size = size})
+        end
+    end)
+
+    table.insert(Chroma.Windows, win)
+    return win
+end
+
+--=====================================================================
+-- TAB
+--=====================================================================
+local Tab = {}
+Tab.__index = Tab
+
+function Window:CreateTab(cfg)
+    cfg = cfg or {}
+    local name = cfg.Name or "Tab"
+    local icon = cfg.Icon or nil
+
+    local tab = setmetatable({
+        Name = name,
+        Window = self,
+        Elements = {},
+    }, Tab)
+
+    -- Botão da tab na sidebar
+    local btn = new("TextButton", {
+        Name = "Tab_" .. name,
+        Size = UDim2.new(1, 0, 0, 30),
+        BackgroundColor3 = Theme.Item,
+        BackgroundTransparency = 0,
+        BorderSizePixel = 0,
+        Text = "",
+        AutoButtonColor = false,
+        Parent = self.TabList,
+    })
+    corner(btn, 4)
+
+    local label = new("TextLabel", {
+        Size = UDim2.new(1, -16, 1, 0),
+        Position = UDim2.new(0, 12, 0, 0),
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = Theme.SubText,
+        Font = Theme.FontMedium,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = btn,
+    })
+
+    -- indicador esquerdo (ativo)
+    local indicator = new("Frame", {
+        Size = UDim2.new(0, 2, 0.6, 0),
+        Position = UDim2.new(0, 0, 0.2, 0),
+        BackgroundColor3 = Theme.Accent,
+        BorderSizePixel = 0,
+        Visible = false,
+        Parent = btn,
+    })
+
+    tab.Button = btn
+    tab.Label = label
+    tab.Indicator = indicator
+
+    btn.MouseEnter:Connect(function()
+        if self.CurrentTab ~= tab then
+            tw(btn, 0.12, {BackgroundColor3 = Theme.ItemHover})
+        end
+    end)
+    btn.MouseLeave:Connect(function()
+        if self.CurrentTab ~= tab then
+            tw(btn, 0.12, {BackgroundColor3 = Theme.Item})
+        end
+    end)
+    btn.MouseButton1Click:Connect(function()
+        self:SelectTab(tab)
+    end)
+
+    table.insert(self.Tabs, tab)
+
+    if #self.Tabs == 1 then
+        self:SelectTab(tab)
+    end
+
+    return tab
+end
+
+function Window:SelectTab(tab)
+    for _, t in ipairs(self.Tabs) do
+        t.Indicator.Visible = false
+        tw(t.Button, 0.12, {BackgroundColor3 = Theme.Item})
+        tw(t.Label, 0.12, {TextColor3 = Theme.SubText})
+    end
+    tab.Indicator.Visible = true
+    tw(tab.Button, 0.12, {BackgroundColor3 = Theme.AccentDark})
+    tw(tab.Label, 0.12, {TextColor3 = Theme.Text})
+    self.CurrentTab = tab
+
+    -- Mostra os elementos da tab selecionada
+    for _, el in ipairs(self.Scroll:GetChildren()) do
+        if el:IsA("Frame") or el:IsA("TextLabel") or el:IsA("TextButton") then
+            el.Visible = (el:GetAttribute("TabName") == tab.Name)
+        end
+    end
+end
+
+-- Helper de registro
+function Tab:_register(inst, height)
+    inst:SetAttribute("TabName", self.Name)
+    inst.LayoutOrder = #self.Elements + 1
+    inst.Size = UDim2.new(1, 0, 0, height)
+    table.insert(self.Elements, inst)
+    return inst
+end
+
+--=====================================================================
+-- COMPONENTES DA TAB
+--=====================================================================
+
+-- SECTION
+function Tab:CreateSection(title)
+    local frame = new("Frame", {
+        Name = "Section_" .. title,
+        Size = UDim2.new(1, 0, 0, 26),
+        BackgroundTransparency = 1,
+        Parent = self.Window.Scroll,
+    })
+    new("TextLabel", {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Text = title,
+        TextColor3 = Theme.Accent,
+        Font = Theme.FontBold,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = frame,
+    })
+    self:_register(frame, 26)
+    return frame
+end
+
+-- LABEL
+function Tab:CreateLabel(text)
+    local frame = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 22),
+        BackgroundTransparency = 1,
+        Parent = self.Window.Scroll,
+    })
+    local lbl = new("TextLabel", {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Text = text or "Label",
+        TextColor3 = Theme.SubText,
+        Font = Theme.Font,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = frame,
+    })
+    self:_register(frame, 22)
+    return {Frame = frame, Label = lbl, Set = function(_, t) lbl.Text = t end}
+end
+
+-- BUTTON
+function Tab:CreateButton(cfg)
+    cfg = cfg or {}
+    local name = cfg.Name or "Button"
+
+    local btn = new("TextButton", {
+        Name = "Btn_" .. name,
+        Size = UDim2.new(1, 0, 0, 34),
+        BackgroundColor3 = Theme.Item,
+        BorderSizePixel = 0,
+        Text = "",
+        AutoButtonColor = false,
+        Parent = self.Window.Scroll,
+    })
+    corner(btn, 5)
+    stroke(btn, Theme.Border, 1)
+
+    new("TextLabel", {
+        Size = UDim2.new(1, -20, 1, 0),
+        Position = UDim2.new(0, 12, 0, 0),
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = Theme.Text,
+        Font = Theme.FontMedium,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = btn,
+    })
+
+    btn.MouseEnter:Connect(function() tw(btn, 0.1, {BackgroundColor3 = Theme.ItemHover}) end)
+    btn.MouseLeave:Connect(function() tw(btn, 0.1, {BackgroundColor3 = Theme.Item}) end)
+    btn.MouseButton1Click:Connect(function()
+        if cfg.Callback then pcall(cfg.Callback) end
+    end)
+
+    self:_register(btn, 34)
+    return btn
+end
+
+-- TOGGLE
+function Tab:CreateToggle(cfg)
+    cfg = cfg or {}
+    local name = cfg.Name or "Toggle"
+    local flag = cfg.Flag or HttpService:GenerateGUID(false)
+    local state = cfg.Default or false
+
+    local frame = new("Frame", {
+        Name = "Toggle_" .. name,
+        Size = UDim2.new(1, 0, 0, 36),
+        BackgroundColor3 = Theme.Item,
+        BorderSizePixel = 0,
+        Parent = self.Window.Scroll,
+    })
+    corner(frame, 5)
+    stroke(frame, Theme.Border, 1)
+
+    new("TextLabel", {
+        Size = UDim2.new(1, -70, 1, 0),
+        Position = UDim2.new(0, 12, 0, 0),
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = Theme.Text,
+        Font = Theme.FontMedium,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = frame,
+    })
+
+    local switchBg = new("Frame", {
+        Size = UDim2.new(0, 42, 0, 22),
+        Position = UDim2.new(1, -52, 0.5, -11),
+        BackgroundColor3 = Theme.AccentDark,
+        BorderSizePixel = 0,
+        BackgroundTransparency = 0.4,
+        Parent = frame,
+    })
+    corner(switchBg, 11)
+    stroke(switchBg, Theme.Border, 1)
+
+    local knob = new("Frame", {
+        Size = UDim2.new(0, 16, 0, 16),
+        Position = UDim2.new(0, 3, 0.5, -8),
+        BackgroundColor3 = Theme.Text,
+        BorderSizePixel = 0,
+        Parent = switchBg,
+    })
+    corner(knob, 8)
+
+    Chroma.Flags[flag] = state
+
+    local function update()
+        if state then
+            tw(knob, 0.15, {Position = UDim2.new(1, -19, 0.5, -8)})
+            tw(switchBg, 0.15, {BackgroundTransparency = 0})
+            tw(switchBg, 0.15, {BackgroundColor3 = Theme.Accent})
+        else
+            tw(knob, 0.15, {Position = UDim2.new(0, 3, 0.5, -8)})
+            tw(switchBg, 0.15, {BackgroundTransparency = 0.4})
+            tw(switchBg, 0.15, {BackgroundColor3 = Theme.AccentDark})
+        end
+    end
+    update()
+
+    local clickArea = new("TextButton", {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Text = "",
+        Parent = frame,
+    })
+    clickArea.MouseButton1Click:Connect(function()
+        state = not state
+        Chroma.Flags[flag] = state
+        update()
+        if cfg.Callback then pcall(cfg.Callback, state) end
+    end)
+
+    self:_register(frame, 36)
+    return {
+        Frame = frame,
+        Set = function(_, v)
+            state = v
+            Chroma.Flags[flag] = v
+            update()
+        end,
+    }
+end
+
+-- SLIDER
+function Tab:CreateSlider(cfg)
+    cfg = cfg or {}
+    local name = cfg.Name or "Slider"
+    local min  = cfg.Min or 0
+    local max  = cfg.Max or 100
+    local value= cfg.Default or min
+    local flag = cfg.Flag or HttpService:GenerateGUID(false)
+
+    local frame = new("Frame", {
+        Name = "Slider_" .. name,
+        Size = UDim2.new(1, 0, 0, 50),
+        BackgroundColor3 = Theme.Item,
+        BorderSizePixel = 0,
+        Parent = self.Window.Scroll,
+    })
+    corner(frame, 5)
+    stroke(frame, Theme.Border, 1)
+
+    new("TextLabel", {
+        Size = UDim2.new(1, -60, 0, 22),
+        Position = UDim2.new(0, 12, 0, 4),
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = Theme.Text,
+        Font = Theme.FontMedium,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = frame,
+    })
+
+    local valLabel = new("TextLabel", {
+        Size = UDim2.new(0, 44, 0, 22),
+        Position = UDim2.new(1, -52, 0, 4),
+        BackgroundTransparency = 1,
+        Text = tostring(value),
+        TextColor3 = Theme.SubText,
+        Font = Theme.FontMedium,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Parent = frame,
+    })
+
+    local track = new("Frame", {
+        Size = UDim2.new(1, -24, 0, 4),
+        Position = UDim2.new(0, 12, 0, 36),
+        BackgroundColor3 = Theme.Border,
+        BorderSizePixel = 0,
+        Parent = frame,
+    })
+    corner(track, 2)
+
+    local fill = new("Frame", {
+        Size = UDim2.new(0, 0, 1, 0),
+        BackgroundColor3 = Theme.Accent,
+        BorderSizePixel = 0,
+        Parent = track,
+    })
+    corner(fill, 2)
+
+    local knob = new("Frame", {
+        Size = UDim2.new(0, 10, 0, 14),
+        Position = UDim2.new(0, 0, 0.5, 0),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        BackgroundColor3 = Theme.Text,
+        BorderSizePixel = 0,
+        Parent = track,
+    })
+    corner(knob, 5)
+
+    local function setValue(v)
+        v = math.clamp(v, min, max)
+        value = v
+        Chroma.Flags[flag] = v
+        valLabel.Text = tostring(math.floor(v + 0.5))
+        local ratio = (v - min) / (max - min)
+        fill.Size = UDim2.new(ratio, 0, 1, 0)
+        knob.Position = UDim2.new(ratio, 0, 0.5, 0)
+        if cfg.Callback then pcall(cfg.Callback, v) end
+    end
+    setValue(value)
+
+    local dragging = false
+    local function updateFromInput(input)
+        local rel = (input.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X
+        setValue(min + (max - min) * math.clamp(rel, 0, 1))
+    end
+
+    track.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            updateFromInput(input)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch) then
+            updateFromInput(input)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+
+    self:_register(frame, 50)
+    return {
+        Frame = frame,
+        Set = function(_, v) setValue(v) end,
+        Get = function(_) return value end,
+    }
+end
+
+-- TEXTBOX
+function Tab:CreateTextBox(cfg)
+    cfg = cfg or {}
+    local name = cfg.Name or "TextBox"
+    local placeholder = cfg.Placeholder or "Digite..."
+    local flag = cfg.Flag or HttpService:GenerateGUID(false)
+
+    local frame = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 56),
+        BackgroundColor3 = Theme.Item,
+        BorderSizePixel = 0,
+        Parent = self.Window.Scroll,
+    })
+    corner(frame, 5)
+    stroke(frame, Theme.Border, 1)
+
+    new("TextLabel", {
+        Size = UDim2.new(1, -24, 0, 18),
+        Position = UDim2.new(0, 12, 0, 4),
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = Theme.SubText,
+        Font = Theme.FontMedium,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = frame,
+    })
+
+    local box = new("TextBox", {
+        Size = UDim2.new(1, -24, 0, 24),
+        Position = UDim2.new(0, 12, 0, 24),
+        BackgroundColor3 = Theme.Content,
+        BorderSizePixel = 0,
+        Text = "",
+        PlaceholderText = placeholder,
+        PlaceholderColor3 = Theme.SubText,
+        TextColor3 = Theme.Text,
+        Font = Theme.Font,
+        TextSize = 12,
+        ClearTextOnFocus = false,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = frame,
+    })
+    corner(box, 4)
+    pad(box, 0, 6, 0, 6)
+
+    box.FocusLost:Connect(function()
+        Chroma.Flags[flag] = box.Text
+        if cfg.Callback then pcall(cfg.Callback, box.Text) end
+    end)
+
+    self:_register(frame, 56)
+    return {
+        Frame = frame,
+        Set = function(_, t) box.Text = t end,
+        Get = function(_) return box.Text end,
+    }
+end
+
+-- DROPDOWN
+function Tab:CreateDropdown(cfg)
+    cfg = cfg or {}
+    local name    = cfg.Name or "Dropdown"
+    local options = cfg.Options or {}
+    local flag    = cfg.Flag or HttpService:GenerateGUID(false)
+    local current = cfg.Default or (options[1] or "Nenhum")
+    local open    = false
+
+    local frame = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 34),
+        BackgroundColor3 = Theme.Item,
+        BorderSizePixel = 0,
+        ClipsDescendants = true,
+        Parent = self.Window.Scroll,
+    })
+    corner(frame, 5)
+    stroke(frame, Theme.Border, 1)
+
+    local header = new("TextButton", {
+        Size = UDim2.new(1, 0, 0, 34),
+        BackgroundTransparency = 1,
+        Text = "",
+        Parent = frame,
+    })
+
+    new("TextLabel", {
+        Size = UDim2.new(1, -60, 1, 0),
+        Position = UDim2.new(0, 12, 0, 0),
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = Theme.Text,
+        Font = Theme.FontMedium,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = header,
+    })
+
+    local curLabel = new("TextLabel", {
+        Size = UDim2.new(0, 90, 1, 0),
+        Position = UDim2.new(1, -100, 0, 0),
+        BackgroundTransparency = 1,
+        Text = tostring(current),
+        TextColor3 = Theme.Accent,
+        Font = Theme.FontMedium,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Parent = header,
+    })
+
+    new("TextLabel", {
+        Size = UDim2.new(0, 20, 1, 0),
+        Position = UDim2.new(1, -22, 0, 0),
+        BackgroundTransparency = 1,
+        Text = "▾",
+        TextColor3 = Theme.SubText,
+        Font = Theme.FontBold,
+        TextSize = 12,
+        Parent = header,
+    })
+
+    local list = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 0),
+        Position = UDim2.new(0, 0, 0, 34),
+        BackgroundColor3 = Theme.Content,
+        BorderSizePixel = 0,
+        Parent = frame,
+    })
+    new("UIListLayout", {
+        Padding = UDim.new(0, 2),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Parent = list,
+    })
+    pad(list, 4, 4, 4, 4)
+
+    local function rebuildList()
+        for _, c in ipairs(list:GetChildren()) do
+            if c:IsA("TextButton") then c:Destroy() end
+        end
+        for i, opt in ipairs(options) do
+            local ob = new("TextButton", {
+                Size = UDim2.new(1, 0, 0, 26),
+                BackgroundColor3 = Theme.Item,
+                BorderSizePixel = 0,
+                Text = "",
+                LayoutOrder = i,
+                AutoButtonColor = false,
+                Parent = list,
+            })
+            corner(ob, 4)
+            new("TextLabel", {
+                Size = UDim2.new(1, -12, 1, 0),
+                Position = UDim2.new(0, 10, 0, 0),
+                BackgroundTransparency = 1,
+                Text = tostring(opt),
+                TextColor3 = Theme.Text,
+                Font = Theme.Font,
+                TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                Parent = ob,
+            })
+            ob.MouseEnter:Connect(function() tw(ob, 0.08, {BackgroundColor3 = Theme.ItemHover}) end)
+            ob.MouseLeave:Connect(function() tw(ob, 0.08, {BackgroundColor3 = Theme.Item}) end)
+            ob.MouseButton1Click:Connect(function()
+                current = opt
+                Chroma.Flags[flag] = opt
+                curLabel.Text = tostring(opt)
+                if cfg.Callback then pcall(cfg.Callback, opt) end
+                open = false
+                tw(frame, 0.15, {Size = UDim2.new(1, 0, 0, 34)})
+            end)
+        end
+    end
+    rebuildList()
+
+    header.MouseButton1Click:Connect(function()
+        open = not open
+        if open then
+            local h = 34 + math.max(1, #options) * 28 + 8
+            tw(frame, 0.15, {Size = UDim2.new(1, 0, 0, h)})
+        else
+            tw(frame, 0.15, {Size = UDim2.new(1, 0, 0, 34)})
+        end
+    end)
+
+    Chroma.Flags[flag] = current
+    self:_register(frame, 34)
+    return {
+        Frame = frame,
+        Set = function(_, v)
+            current = v
+            curLabel.Text = tostring(v)
+            Chroma.Flags[flag] = v
+        end,
+        Refresh = function(_, newOptions)
+            options = newOptions
+            rebuildList()
+        end,
+    }
+end
+
+-- KEYBIND
+function Tab:CreateKeybind(cfg)
+    cfg = cfg or {}
+    local name = cfg.Name or "Keybind"
+    local current = cfg.Default or Enum.KeyCode.E
+    local flag = cfg.Flag or HttpService:GenerateGUID(false)
+    local listening = false
+
+    local frame = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 34),
+        BackgroundColor3 = Theme.Item,
+        BorderSizePixel = 0,
+        Parent = self.Window.Scroll,
+    })
+    corner(frame, 5)
+    stroke(frame, Theme.Border, 1)
+
+    new("TextLabel", {
+        Size = UDim2.new(1, -110, 1, 0),
+        Position = UDim2.new(0, 12, 0, 0),
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = Theme.Text,
+        Font = Theme.FontMedium,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = frame,
+    })
+
+    local keyBtn = new("TextButton", {
+        Size = UDim2.new(0, 88, 0, 24),
+        Position = UDim2.new(1, -98, 0.5, -12),
+        BackgroundColor3 = Theme.Content,
+        BorderSizePixel = 0,
+        Text = current.Name,
+        TextColor3 = Theme.Accent,
+        Font = Theme.FontMedium,
+        TextSize = 12,
+        Parent = frame,
+    })
+    corner(keyBtn, 4)
+    stroke(keyBtn, Theme.Border, 1)
+
+    keyBtn.MouseButton1Click:Connect(function()
+        listening = true
+        keyBtn.Text = "..."
+    end)
+
+    UserInputService.InputBegan:Connect(function(input, gpe)
+        if listening and input.UserInputType == Enum.UserInputType.Keyboard then
+            listening = false
+            current = input.KeyCode
+            keyBtn.Text = current.Name
+            Chroma.Flags[flag] = current
+            if cfg.Callback then pcall(cfg.Callback, current) end
+        elseif not gpe and input.KeyCode == current then
+            if cfg.OnPressed then pcall(cfg.OnPressed) end
+        end
+    end)
+
+    Chroma.Flags[flag] = current
+    self:_register(frame, 34)
+    return {
+        Frame = frame,
+        Get = function(_) return current end,
+    }
+end
+
+-- COLOR PICKER (HSV simplificado)
+function Tab:CreateColorPicker(cfg)
+    cfg = cfg or {}
+    local name = cfg.Name or "Color"
+    local color = cfg.Default or Color3.fromRGB(65, 130, 255)
+    local flag = cfg.Flag or HttpService:GenerateGUID(false)
+
+    local frame = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 34),
+        BackgroundColor3 = Theme.Item,
+        BorderSizePixel = 0,
+        Parent = self.Window.Scroll,
+    })
+    corner(frame, 5)
+    stroke(frame, Theme.Border, 1)
+
+    new("TextLabel", {
+        Size = UDim2.new(1, -70, 1, 0),
+        Position = UDim2.new(0, 12, 0, 0),
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = Theme.Text,
+        Font = Theme.FontMedium,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = frame,
+    })
+
+    local preview = new("Frame", {
+        Size = UDim2.new(0, 44, 0, 22),
+        Position = UDim2.new(1, -54, 0.5, -11),
+        BackgroundColor3 = color,
+        BorderSizePixel = 0,
+        Parent = frame,
+    })
+    corner(preview, 4)
+    stroke(preview, Theme.Border, 1)
+
+    Chroma.Flags[flag] = color
+
+    local popup
+    preview.InputBegan:Connect(function(input)
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+        if popup and popup.Parent then popup:Destroy(); popup = nil; return end
+
+        popup = new("Frame", {
+            Size = UDim2.new(0, 200, 0, 130),
+            Position = UDim2.new(0, 0, 0, 40),
+            BackgroundColor3 = Theme.Content,
+            BorderSizePixel = 0,
+            Parent = frame.Parent,
+        })
+        corner(popup, 6)
+        stroke(popup, Theme.Border, 1)
+
+        local rLabel, gLabel, bLabel
+
+        local function makeSlider(y, labelText, value, onChange)
+            new("TextLabel", {
+                Size = UDim2.new(0, 30, 0, 20),
+                Position = UDim2.new(0, 8, 0, y),
+                BackgroundTransparency = 1,
+                Text = labelText,
+                TextColor3 = Theme.SubText,
+                Font = Theme.FontMedium,
+                TextSize = 11,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                Parent = popup,
+            })
+            local tr = new("Frame", {
+                Size = UDim2.new(1, -50, 0, 4),
+                Position = UDim2.new(0, 42, 0, y + 8),
+                BackgroundColor3 = Theme.Border,
+                BorderSizePixel = 0,
+                Parent = popup,
+            })
+            corner(tr, 2)
+            local fl = new("Frame", {
+                Size = UDim2.new(value / 255, 0, 1, 0),
+                BackgroundColor3 = Theme.Accent,
+                BorderSizePixel = 0,
+                Parent = tr,
+            })
+            corner(fl, 2)
+            local kn = new("Frame", {
+                Size = UDim2.new(0, 8, 0, 12),
+                Position = UDim2.new(value / 255, 0, 0.5, 0),
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                BackgroundColor3 = Theme.Text,
+                BorderSizePixel = 0,
+                Parent = tr,
+            })
+            corner(kn, 4)
+
+            local d = false
+            tr.InputBegan:Connect(function(inp)
+                if inp.UserInputType == Enum.UserInputType.MouseButton1 then d = true end
+            end)
+            UserInputService.InputChanged:Connect(function(inp)
+                if d and inp.UserInputType == Enum.UserInputType.MouseMovement then
+                    local rel = math.clamp((inp.Position.X - tr.AbsolutePosition.X) / tr.AbsoluteSize.X, 0, 1)
+                    fl.Size = UDim2.new(rel, 0, 1, 0)
+                    kn.Position = UDim2.new(rel, 0, 0.5, 0)
+                    onChange(math.floor(rel * 255 + 0.5))
+                end
+            end)
+            UserInputService.InputEnded:Connect(function(inp)
+                if inp.UserInputType == Enum.UserInputType.MouseButton1 then d = false end
+            end)
+        end
+
+        local r, g, b = color.R * 255, color.G * 255, color.B * 255
+        local function apply()
+            color = Color3.fromRGB(r, g, b)
+            preview.BackgroundColor3 = color
+            Chroma.Flags[flag] = color
+            if cfg.Callback then pcall(cfg.Callback, color) end
+        end
+
+        makeSlider(8,  "R", r, function(v) r = v; apply() end)
+        makeSlider(36, "G", g, function(v) g = v; apply() end)
+        makeSlider(64, "B", b, function(v) b = v; apply() end)
+
+        local close = new("TextButton", {
+            Size = UDim2.new(1, -16, 0, 24),
+            Position = UDim2.new(0, 8, 1, -30),
+            BackgroundColor3 = Theme.Item,
+            BorderSizePixel = 0,
+            Text = "Fechar",
+            TextColor3 = Theme.Text,
+            Font = Theme.FontMedium,
+            TextSize = 12,
+            Parent = popup,
+        })
+        corner(close, 4)
+        close.MouseButton1Click:Connect(function()
+            popup:Destroy()
+            popup = nil
+        end)
+    end)
+
+    self:_register(frame, 34)
+    return {
+        Frame = frame,
+        Set = function(_, c)
+            color = c
+            preview.BackgroundColor3 = c
+            Chroma.Flags[flag] = c
+        end,
+        Get = function(_) return color end,
+    }
+end
+
+--=====================================================================
+-- API PÚBLICA FINAL
+--=====================================================================
+Chroma.CreateWindow = Chroma.CreateWindow
+Chroma:Notify("Chroma Client", "LibraryUI carregada com sucesso!", 4)
+
+return Chroma
