@@ -1,0 +1,1048 @@
+--[[
+	Chroma Client — UI Library (Lua / Luau)
+	Referência visual: picture-001.png (topo com gradiente azul, sidebar estreita, painel escuro)
+	Avaliação: Nvrmorrow
+]]
+
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local CoreGui = game:GetService("CoreGui")
+local Players = game:GetService("Players")
+
+local LocalPlayer = Players.LocalPlayer
+local Mouse = LocalPlayer and LocalPlayer:GetMouse()
+
+--// =========================================================================
+--// 1. MAID & UTILITÁRIOS
+--// =========================================================================
+local Maid = {}
+Maid.__index = Maid
+
+function Maid.new()
+	return setmetatable({ _tasks = {} }, Maid)
+end
+
+function Maid:Give(task)
+	table.insert(self._tasks, task)
+	return task
+end
+
+function Maid:Clean()
+	for i, task in ipairs(self._tasks) do
+		if typeof(task) == "RBXScriptConnection" then
+			task:Disconnect()
+		elseif typeof(task) == "Instance" then
+			task:Destroy()
+		elseif type(task) == "function" then
+			task()
+		end
+		self._tasks[i] = nil
+	end
+end
+
+local Utility = {}
+
+function Utility.Create(className, props, children)
+	local inst = Instance.new(className)
+	for k, v in pairs(props or {}) do
+		if k ~= "Parent" then
+			inst[k] = v
+		end
+	end
+	for _, child in ipairs(children or {}) do
+		child.Parent = inst
+	end
+	if props and props.Parent then
+		inst.Parent = props.Parent
+	end
+	return inst
+end
+
+function Utility.Tween(inst, duration, props, style, dir)
+	local tween = TweenService:Create(
+		inst,
+		TweenInfo.new(duration or 0.2, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out),
+		props
+	)
+	tween:Play()
+	return tween
+end
+
+function Utility.SafeCall(fn, ...)
+	if type(fn) ~= "function" then return end
+	local ok, err = pcall(fn, ...)
+	if not ok then
+		warn("[Chroma Client]: " .. tostring(err))
+	end
+end
+
+function Utility.GetSafeParent()
+	local ok, parent = pcall(function()
+		return gethui and gethui() or CoreGui
+	end)
+	if ok and parent then return parent end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+function Utility.Round(num, decimals)
+	local m = 10 ^ (decimals or 0)
+	return math.floor(num * m + 0.5) / m
+end
+
+function Utility.HexToColor3(hex)
+	hex = tostring(hex or ""):gsub("#", "")
+	if #hex ~= 6 then return Color3.fromRGB(56, 139, 253) end
+	return Color3.fromRGB(
+		tonumber(hex:sub(1, 2), 16) or 56,
+		tonumber(hex:sub(3, 4), 16) or 139,
+		tonumber(hex:sub(5, 6), 16) or 253
+	)
+end
+
+function Utility.Color3ToHex(color)
+	return string.format(
+		"#%02X%02X%02X",
+		math.clamp(math.round(color.R * 255), 0, 255),
+		math.clamp(math.round(color.G * 255), 0, 255),
+		math.clamp(math.round(color.B * 255), 0, 255)
+	)
+end
+
+function Utility.MakeDraggable(frame, handle, maid)
+	local dragging = false
+	local dragInput, dragStart, startPos
+
+	maid:Give(handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = frame.Position
+			local conn
+			conn = input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+					if conn then conn:Disconnect() end
+				end
+			end)
+			maid:Give(conn)
+		end
+	end))
+
+	maid:Give(handle.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end))
+
+	maid:Give(UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end))
+end
+
+--// =========================================================================
+--// 2. TEMAS (BASEADO NA REFERÊNCIA)
+--// =========================================================================
+local Themes = {
+	ReferenceBlue = {
+		Background = Color3.fromRGB(16, 20, 28),
+		Topbar = Color3.fromRGB(14, 34, 68),
+		TopbarFade = Color3.fromRGB(16, 20, 28),
+		Sidebar = Color3.fromRGB(19, 23, 31),
+		Panel = Color3.fromRGB(27, 30, 37),
+		Surface = Color3.fromRGB(33, 37, 46),
+		SurfaceHover = Color3.fromRGB(41, 46, 58),
+		Stroke = Color3.fromRGB(54, 64, 82),
+		Accent = Color3.fromRGB(37, 117, 235),
+		AccentDark = Color3.fromRGB(23, 78, 166),
+		Text = Color3.fromRGB(238, 243, 252),
+		SubText = Color3.fromRGB(146, 158, 178),
+		Success = Color3.fromRGB(64, 204, 134),
+		Warning = Color3.fromRGB(245, 184, 68),
+		Error = Color3.fromRGB(235, 86, 86),
+	},
+	SlateSteel = {
+		Background = Color3.fromRGB(18, 20, 24),
+		Topbar = Color3.fromRGB(24, 46, 78),
+		TopbarFade = Color3.fromRGB(18, 20, 24),
+		Sidebar = Color3.fromRGB(21, 24, 29),
+		Panel = Color3.fromRGB(28, 31, 37),
+		Surface = Color3.fromRGB(35, 39, 47),
+		SurfaceHover = Color3.fromRGB(44, 49, 59),
+		Stroke = Color3.fromRGB(60, 68, 82),
+		Accent = Color3.fromRGB(78, 152, 255),
+		AccentDark = Color3.fromRGB(46, 102, 184),
+		Text = Color3.fromRGB(240, 244, 248),
+		SubText = Color3.fromRGB(150, 160, 174),
+		Success = Color3.fromRGB(64, 204, 134),
+		Warning = Color3.fromRGB(245, 184, 68),
+		Error = Color3.fromRGB(235, 86, 86),
+	},
+}
+
+--// =========================================================================
+--// 3. CHROMA CLIENT CORE
+--// =========================================================================
+local Chroma = {
+	Version = "1.2.0",
+	Themes = Themes,
+	Flags = {},
+	_themeObjects = {},
+	_activeTheme = Themes.ReferenceBlue,
+	_maid = Maid.new(),
+}
+
+local function BindTheme(inst, prop, key)
+	table.insert(Chroma._themeObjects, { Instance = inst, Property = prop, Key = key })
+	if Chroma._activeTheme[key] ~= nil then
+		inst[prop] = Chroma._activeTheme[key]
+	end
+	return inst
+end
+
+function Chroma:SetTheme(themeNameOrTable)
+	local theme = type(themeNameOrTable) == "string" and Themes[themeNameOrTable] or themeNameOrTable
+	if not theme then return end
+	self._activeTheme = theme
+	for i = #self._themeObjects, 1, -1 do
+		local entry = self._themeObjects[i]
+		if entry.Instance and entry.Instance.Parent then
+			local val = theme[entry.Key]
+			if val ~= nil then
+				Utility.Tween(entry.Instance, 0.2, { [entry.Property] = val })
+			end
+		else
+			table.remove(self._themeObjects, i)
+		end
+	end
+end
+
+function Chroma:ExportConfig()
+	local ok, encoded = pcall(function() return HttpService:JSONEncode(self.Flags) end)
+	return ok and encoded or "{}"
+end
+
+function Chroma:ImportConfig(jsonStr)
+	local ok, decoded = pcall(function() return HttpService:JSONDecode(jsonStr) end)
+	if not ok or type(decoded) ~= "table" then return false end
+	for k, v in pairs(decoded) do self.Flags[k] = v end
+	return true
+end
+
+function Chroma:Notify(opts)
+	opts = opts or {}
+	if not self._screenGui then return end
+	if not self._notifHost or not self._notifHost.Parent then
+		self._notifHost = Utility.Create("Frame", {
+			Name = "ChromaNotifications",
+			Parent = self._screenGui,
+			AnchorPoint = Vector2.new(1, 1),
+			Position = UDim2.new(1, -18, 1, -18),
+			Size = UDim2.new(0, 300, 1, -36),
+			BackgroundTransparency = 1,
+			ZIndex = 120,
+		}, {
+			Utility.Create("UIListLayout", {
+				VerticalAlignment = Enum.VerticalAlignment.Bottom,
+				SortOrder = Enum.SortOrder.LayoutOrder,
+				Padding = UDim.new(0, 8),
+			}),
+		})
+	end
+
+	local t = opts.Type or "Info"
+	local accent = self._activeTheme.Accent
+	if t == "Success" then accent = self._activeTheme.Success
+	elseif t == "Warning" then accent = self._activeTheme.Warning
+	elseif t == "Error" then accent = self._activeTheme.Error end
+
+	local duration = opts.Duration or 4
+	local card = Utility.Create("Frame", {
+		Parent = self._notifHost,
+		Size = UDim2.new(1, 0, 0, 66),
+		BackgroundColor3 = self._activeTheme.Panel,
+		BackgroundTransparency = 1,
+		ClipsDescendants = true,
+	}, {
+		Utility.Create("UICorner", { CornerRadius = UDim.new(0, 8) }),
+		Utility.Create("UIStroke", { Thickness = 1, Color = self._activeTheme.Stroke }),
+		Utility.Create("Frame", { Size = UDim2.new(0, 3, 1, 0), BackgroundColor3 = accent, BorderSizePixel = 0 }),
+		Utility.Create("TextLabel", {
+			Position = UDim2.new(0, 12, 0, 8),
+			Size = UDim2.new(1, -20, 0, 18),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold,
+			Text = opts.Title or "Chroma Client",
+			TextColor3 = self._activeTheme.Text,
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}),
+		Utility.Create("TextLabel", {
+			Position = UDim2.new(0, 12, 0, 27),
+			Size = UDim2.new(1, -20, 0, 30),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.Gotham,
+			Text = opts.Content or "",
+			TextColor3 = self._activeTheme.SubText,
+			TextSize = 12,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}),
+	})
+
+	local bar = Utility.Create("Frame", {
+		Parent = card,
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 1, 0),
+		Size = UDim2.new(1, 0, 0, 2),
+		BackgroundColor3 = accent,
+		BorderSizePixel = 0,
+	})
+
+	Utility.Tween(card, 0.2, { BackgroundTransparency = 0 })
+	Utility.Tween(bar, duration, { Size = UDim2.new(0, 0, 0, 2) }, Enum.EasingStyle.Linear)
+
+	task.delay(duration, function()
+		if card and card.Parent then
+			local out = Utility.Tween(card, 0.2, { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0) })
+			out.Completed:Wait()
+			card:Destroy()
+		end
+	end)
+end
+
+--// =========================================================================
+--// 4. CREATE WINDOW
+--// =========================================================================
+function Chroma:CreateWindow(config)
+	config = config or {}
+	local title = config.Title or "Chroma Client"
+	local subtitle = config.Subtitle or "v" .. self.Version
+	local size = config.Size or UDim2.fromOffset(680, 440)
+	local toggleKey = config.ToggleKey or Enum.KeyCode.RightShift
+
+	if config.Theme and Themes[config.Theme] then
+		self._activeTheme = Themes[config.Theme]
+	end
+
+	local parent = Utility.GetSafeParent()
+	local existing = parent:FindFirstChild("ChromaClientUI")
+	if existing then existing:Destroy() end
+
+	local maid = Maid.new()
+	self._maid:Give(function() maid:Clean() end)
+
+	local screenGui = Utility.Create("ScreenGui", {
+		Name = "ChromaClientUI",
+		Parent = parent,
+		ResetOnSpawn = false,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		IgnoreGuiInset = true,
+	})
+	self._screenGui = screenGui
+	maid:Give(screenGui)
+
+	local root = BindTheme(Utility.Create("Frame", {
+		Name = "Root",
+		Parent = screenGui,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(size.X.Offset, 0),
+		ClipsDescendants = true,
+	}, {
+		Utility.Create("UICorner", { CornerRadius = UDim.new(0, 12) }),
+		BindTheme(Utility.Create("UIStroke", { Thickness = 1.2 }), "Color", "Stroke"),
+	}), "BackgroundColor3", "Background")
+
+	Utility.Tween(root, 0.3, { Size = size }, Enum.EasingStyle.Back)
+
+	-- Topbar com gradiente vertical inspirado na referência
+	local topbar = Utility.Create("Frame", {
+		Name = "Topbar",
+		Parent = root,
+		Size = UDim2.new(1, 0, 0, 56),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0,
+	}, {
+		Utility.Create("UIGradient", {
+			Rotation = 90,
+			Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, self._activeTheme.Topbar),
+				ColorSequenceKeypoint.new(1, self._activeTheme.TopbarFade),
+			}),
+		}),
+	})
+
+	BindTheme(Utility.Create("TextLabel", {
+		Parent = topbar,
+		Position = UDim2.new(0, 18, 0, 0),
+		Size = UDim2.new(0.6, 0, 1, 0),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBold,
+		Text = title .. "  ",
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}), "TextColor3", "Text")
+
+	BindTheme(Utility.Create("TextLabel", {
+		Parent = topbar,
+		Position = UDim2.new(0, 18 + #title * 8 + 12, 0, 0),
+		Size = UDim2.new(0.25, 0, 1, 0),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Gotham,
+		Text = subtitle,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}), "TextColor3", "SubText")
+
+	local controls = Utility.Create("Frame", {
+		Parent = topbar,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -14, 0.5, 0),
+		Size = UDim2.fromOffset(60, 26),
+		BackgroundTransparency = 1,
+	}, {
+		Utility.Create("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			HorizontalAlignment = Enum.HorizontalAlignment.Right,
+			VerticalAlignment = Enum.VerticalAlignment.Center,
+			Padding = UDim.new(0, 6),
+		}),
+	})
+
+	local function TopBtn(label, hoverColor)
+		local b = BindTheme(Utility.Create("TextButton", {
+			Parent = controls,
+			Size = UDim2.fromOffset(26, 26),
+			Font = Enum.Font.GothamBold,
+			Text = label,
+			TextSize = 13,
+			AutoButtonColor = false,
+		}, {
+			Utility.Create("UICorner", { CornerRadius = UDim.new(0, 6) }),
+		}), "BackgroundColor3", "Surface")
+		BindTheme(b, "TextColor3", "SubText")
+		maid:Give(b.MouseEnter:Connect(function()
+			Utility.Tween(b, 0.14, { BackgroundColor3 = hoverColor or self._activeTheme.SurfaceHover, TextColor3 = Color3.new(1, 1, 1) })
+		end))
+		maid:Give(b.MouseLeave:Connect(function()
+			Utility.Tween(b, 0.14, { BackgroundColor3 = self._activeTheme.Surface, TextColor3 = self._activeTheme.SubText })
+		end))
+		return b
+	end
+
+	local minBtn = TopBtn("-")
+	local closeBtn = TopBtn("×", self._activeTheme.Error)
+
+	Utility.MakeDraggable(root, topbar, maid)
+
+	-- Corpo: Sidebar estreita à esquerda + Painel principal à direita (com espaçamento da referência)
+	local body = Utility.Create("Frame", {
+		Name = "Body",
+		Parent = root,
+		Position = UDim2.new(0, 0, 0, 56),
+		Size = UDim2.new(1, 0, 1, -56),
+		BackgroundTransparency = 1,
+	}, {
+		Utility.Create("UIPadding", {
+			PaddingLeft = UDim.new(0, 12),
+			PaddingRight = UDim.new(0, 12),
+			PaddingBottom = UDim.new(0, 12),
+		}),
+	})
+
+	local sidebar = BindTheme(Utility.Create("Frame", {
+		Name = "Sidebar",
+		Parent = body,
+		Size = UDim2.new(0, 154, 1, 0),
+	}, {
+		Utility.Create("UICorner", { CornerRadius = UDim.new(0, 6) }),
+		BindTheme(Utility.Create("UIStroke", { Thickness = 1 }), "Color", "Stroke"),
+	}), "BackgroundColor3", "Sidebar")
+
+	local tabList = Utility.Create("ScrollingFrame", {
+		Parent = sidebar,
+		Position = UDim2.new(0, 8, 0, 10),
+		Size = UDim2.new(1, -16, 1, -20),
+		BackgroundTransparency = 1,
+		ScrollBarThickness = 0,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	}, {
+		Utility.Create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 5) }),
+	})
+
+	local contentArea = BindTheme(Utility.Create("Frame", {
+		Name = "ContentArea",
+		Parent = body,
+		Position = UDim2.new(0, 166, 0, 0),
+		Size = UDim2.new(1, -166, 1, 0),
+		ClipsDescendants = true,
+	}, {
+		Utility.Create("UICorner", { CornerRadius = UDim.new(0, 6) }),
+		BindTheme(Utility.Create("UIStroke", { Thickness = 1 }), "Color", "Stroke"),
+	}), "BackgroundColor3", "Panel")
+
+	local Window = { _tabs = {}, _current = nil, _maid = maid }
+
+	function Window:Toggle(state)
+		root.Visible = (state == nil) and not root.Visible or (state == true)
+	end
+
+	function Window:Destroy()
+		maid:Clean()
+	end
+
+	function Window:AttachTooltip(target, text)
+		if not target or not text or text == "" then return end
+		local tip = Utility.Create("TextLabel", {
+			Parent = screenGui,
+			AutomaticSize = Enum.AutomaticSize.XY,
+			BackgroundColor3 = self._activeTheme.Surface,
+			TextColor3 = self._activeTheme.Text,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 11,
+			Text = "  " .. tostring(text) .. "  ",
+			Visible = false,
+			ZIndex = 200,
+		}, {
+			Utility.Create("UICorner", { CornerRadius = UDim.new(0, 5) }),
+			Utility.Create("UIStroke", { Thickness = 1, Color = self._activeTheme.Accent }),
+		})
+		local hovering = false
+		maid:Give(target.MouseEnter:Connect(function() hovering = true; tip.Visible = true end))
+		maid:Give(target.MouseLeave:Connect(function() hovering = false; tip.Visible = false end))
+		maid:Give(RunService.RenderStepped:Connect(function()
+			if hovering and tip.Visible and Mouse then
+				tip.Position = UDim2.fromOffset(Mouse.X + 14, Mouse.Y + 14)
+			end
+		end))
+		maid:Give(tip)
+	end
+
+	local minimized = false
+	maid:Give(minBtn.MouseButton1Click:Connect(function()
+		minimized = not minimized
+		Utility.Tween(root, 0.22, { Size = minimized and UDim2.fromOffset(size.X.Offset, 56) or size })
+	end))
+	maid:Give(closeBtn.MouseButton1Click:Connect(function() Window:Destroy() end))
+	maid:Give(UserInputService.InputBegan:Connect(function(input, gpe)
+		if not gpe and input.KeyCode == toggleKey then Window:Toggle() end
+	end))
+
+	function Window:CreateTab(tabName)
+		tabName = tabName or "Tab"
+
+		local tabBtn = BindTheme(Utility.Create("TextButton", {
+			Parent = tabList,
+			Size = UDim2.new(1, 0, 0, 34),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamMedium,
+			Text = "   " .. tabName,
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			AutoButtonColor = false,
+		}, {
+			Utility.Create("UICorner", { CornerRadius = UDim.new(0, 6) }),
+		}), "TextColor3", "SubText")
+
+		local bar = BindTheme(Utility.Create("Frame", {
+			Parent = tabBtn,
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 4, 0.5, 0),
+			Size = UDim2.fromOffset(3, 0),
+			BorderSizePixel = 0,
+		}, {
+			Utility.Create("UICorner", { CornerRadius = UDim.new(1, 0) }),
+		}), "BackgroundColor3", "Accent")
+
+		local page = Utility.Create("ScrollingFrame", {
+			Parent = contentArea,
+			Size = UDim2.new(1, 0, 1, 0),
+			BackgroundTransparency = 1,
+			ScrollBarThickness = 3,
+			ScrollBarImageColor3 = Chroma._activeTheme.Stroke,
+			Visible = false,
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		}, {
+			Utility.Create("UIPadding", {
+				PaddingTop = UDim.new(0, 12),
+				PaddingBottom = UDim.new(0, 14),
+				PaddingLeft = UDim.new(0, 14),
+				PaddingRight = UDim.new(0, 14),
+			}),
+			Utility.Create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 10) }),
+		})
+
+		local Tab = { _btn = tabBtn, _bar = bar, _page = page }
+
+		local function Select()
+			if Window._current == Tab then return end
+			for _, t in ipairs(Window._tabs) do
+				t._page.Visible = false
+				Utility.Tween(t._btn, 0.16, { BackgroundTransparency = 1, TextColor3 = Chroma._activeTheme.SubText })
+				Utility.Tween(t._bar, 0.16, { Size = UDim2.fromOffset(3, 0) })
+			end
+			Window._current = Tab
+			page.Visible = true
+			Utility.Tween(tabBtn, 0.16, {
+				BackgroundColor3 = Chroma._activeTheme.Surface,
+				BackgroundTransparency = 0,
+				TextColor3 = Chroma._activeTheme.Text,
+			})
+			Utility.Tween(bar, 0.2, { Size = UDim2.fromOffset(3, 18) })
+		end
+
+		maid:Give(tabBtn.MouseButton1Click:Connect(Select))
+		table.insert(Window._tabs, Tab)
+		if #Window._tabs == 1 then Select() end
+
+		function Tab:CreateSection(secTitle)
+			local container = BindTheme(Utility.Create("Frame", {
+				Parent = page,
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+			}, {
+				Utility.Create("UICorner", { CornerRadius = UDim.new(0, 8) }),
+				BindTheme(Utility.Create("UIStroke", { Thickness = 1 }), "Color", "Stroke"),
+				Utility.Create("UIPadding", {
+					PaddingTop = UDim.new(0, 10),
+					PaddingBottom = UDim.new(0, 10),
+					PaddingLeft = UDim.new(0, 12),
+					PaddingRight = UDim.new(0, 12),
+				}),
+				Utility.Create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }),
+			}), "BackgroundColor3", "Surface")
+
+			if secTitle and secTitle ~= "" then
+				BindTheme(Utility.Create("TextLabel", {
+					Parent = container,
+					Size = UDim2.new(1, 0, 0, 18),
+					BackgroundTransparency = 1,
+					Font = Enum.Font.GothamBold,
+					Text = string.upper(secTitle),
+					TextSize = 11,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				}), "TextColor3", "Accent")
+			end
+
+			local Section = {}
+
+			function Section:AddLabel(text)
+				local lbl = BindTheme(Utility.Create("TextLabel", {
+					Parent = container,
+					Size = UDim2.new(1, 0, 0, 18),
+					BackgroundTransparency = 1,
+					Font = Enum.Font.Gotham,
+					Text = text or "",
+					TextSize = 12,
+					TextWrapped = true,
+					AutomaticSize = Enum.AutomaticSize.Y,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				}), "TextColor3", "SubText")
+				return { Set = function(_, v) lbl.Text = tostring(v) end }
+			end
+
+			function Section:AddDivider()
+				BindTheme(Utility.Create("Frame", {
+					Parent = container,
+					Size = UDim2.new(1, 0, 0, 1),
+					BorderSizePixel = 0,
+				}), "BackgroundColor3", "Stroke")
+			end
+
+			function Section:AddButton(opts)
+				opts = opts or {}
+				local btn = BindTheme(Utility.Create("TextButton", {
+					Parent = container,
+					Size = UDim2.new(1, 0, 0, 34),
+					Font = Enum.Font.GothamSemibold,
+					Text = opts.Title or "Button",
+					TextSize = 13,
+					AutoButtonColor = false,
+				}, {
+					Utility.Create("UICorner", { CornerRadius = UDim.new(0, 6) }),
+					BindTheme(Utility.Create("UIStroke", { Thickness = 1 }), "Color", "Stroke"),
+				}), "BackgroundColor3", "Panel")
+				BindTheme(btn, "TextColor3", "Text")
+				maid:Give(btn.MouseEnter:Connect(function() Utility.Tween(btn, 0.14, { BackgroundColor3 = Chroma._activeTheme.SurfaceHover }) end))
+				maid:Give(btn.MouseLeave:Connect(function() Utility.Tween(btn, 0.14, { BackgroundColor3 = Chroma._activeTheme.Panel }) end))
+				maid:Give(btn.MouseButton1Click:Connect(function() Utility.SafeCall(opts.Callback) end))
+				if opts.Tooltip then Window:AttachTooltip(btn, opts.Tooltip) end
+				return btn
+			end
+
+			function Section:AddToggle(opts)
+				opts = opts or {}
+				local state = opts.Default == true
+				if opts.Flag then Chroma.Flags[opts.Flag] = state end
+
+				local row = Utility.Create("TextButton", {
+					Parent = container,
+					Size = UDim2.new(1, 0, 0, 30),
+					BackgroundTransparency = 1,
+					Text = "",
+					AutoButtonColor = false,
+				})
+				BindTheme(Utility.Create("TextLabel", {
+					Parent = row,
+					Size = UDim2.new(1, -56, 1, 0),
+					BackgroundTransparency = 1,
+					Font = Enum.Font.Gotham,
+					Text = opts.Title or "Toggle",
+					TextSize = 13,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				}), "TextColor3", "Text")
+
+				local pill = Utility.Create("Frame", {
+					Parent = row,
+					AnchorPoint = Vector2.new(1, 0.5),
+					Position = UDim2.new(1, 0, 0.5, 0),
+					Size = UDim2.fromOffset(42, 22),
+					BackgroundColor3 = state and Chroma._activeTheme.Accent or Chroma._activeTheme.Panel,
+				}, {
+					Utility.Create("UICorner", { CornerRadius = UDim.new(1, 0) }),
+					Utility.Create("UIStroke", { Thickness = 1, Color = Chroma._activeTheme.Stroke }),
+				})
+				local knob = Utility.Create("Frame", {
+					Parent = pill,
+					AnchorPoint = Vector2.new(0, 0.5),
+					Position = state and UDim2.new(1, -19, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
+					Size = UDim2.fromOffset(16, 16),
+					BackgroundColor3 = Color3.new(1, 1, 1),
+				}, { Utility.Create("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+
+				local function SetState(val, silent)
+					state = val == true
+					if opts.Flag then Chroma.Flags[opts.Flag] = state end
+					Utility.Tween(pill, 0.16, { BackgroundColor3 = state and Chroma._activeTheme.Accent or Chroma._activeTheme.Panel })
+					Utility.Tween(knob, 0.16, { Position = state and UDim2.new(1, -19, 0.5, 0) or UDim2.new(0, 3, 0.5, 0) })
+					if not silent then Utility.SafeCall(opts.Callback, state) end
+				end
+
+				maid:Give(row.MouseButton1Click:Connect(function() SetState(not state) end))
+				if opts.Tooltip then Window:AttachTooltip(row, opts.Tooltip) end
+				return { Set = function(_, v) SetState(v) end, Get = function() return state end }
+			end
+
+			function Section:AddSlider(opts)
+				opts = opts or {}
+				local min, max = opts.Min or 0, opts.Max or 100
+				local decimals = opts.Decimals or 0
+				local suffix = opts.Suffix or ""
+				local val = math.clamp(opts.Default or min, min, max)
+				if opts.Flag then Chroma.Flags[opts.Flag] = val end
+
+				local holder = Utility.Create("Frame", { Parent = container, Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1 })
+				BindTheme(Utility.Create("TextLabel", {
+					Parent = holder, Size = UDim2.new(0.7, 0, 0, 18), BackgroundTransparency = 1,
+					Font = Enum.Font.Gotham, Text = opts.Title or "Slider", TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
+				}), "TextColor3", "Text")
+				local valLbl = BindTheme(Utility.Create("TextLabel", {
+					Parent = holder, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
+					Size = UDim2.new(0.3, 0, 0, 18), BackgroundTransparency = 1,
+					Font = Enum.Font.GothamBold, Text = tostring(val) .. suffix, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right,
+				}), "TextColor3", "Accent")
+
+				local track = BindTheme(Utility.Create("Frame", {
+					Parent = holder, Position = UDim2.new(0, 0, 0, 26), Size = UDim2.new(1, 0, 0, 8),
+				}, {
+					Utility.Create("UICorner", { CornerRadius = UDim.new(1, 0) }),
+					BindTheme(Utility.Create("UIStroke", { Thickness = 1 }), "Color", "Stroke"),
+				}), "BackgroundColor3", "Panel")
+				local fill = BindTheme(Utility.Create("Frame", {
+					Parent = track, Size = UDim2.new((val - min) / math.max(max - min, 1e-6), 0, 1, 0), BorderSizePixel = 0,
+				}, { Utility.Create("UICorner", { CornerRadius = UDim.new(1, 0) }) }), "BackgroundColor3", "Accent")
+
+				local dragging = false
+				local function UpdateX(x)
+					local rel = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+					val = Utility.Round(min + (max - min) * rel, decimals)
+					if opts.Flag then Chroma.Flags[opts.Flag] = val end
+					valLbl.Text = tostring(val) .. suffix
+					fill.Size = UDim2.new(rel, 0, 1, 0)
+					Utility.SafeCall(opts.Callback, val)
+				end
+
+				maid:Give(track.InputBegan:Connect(function(input)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+						dragging = true; UpdateX(input.Position.X)
+					end
+				end))
+				maid:Give(UserInputService.InputEnded:Connect(function(input)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+						dragging = false
+					end
+				end))
+				maid:Give(UserInputService.InputChanged:Connect(function(input)
+					if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+						UpdateX(input.Position.X)
+					end
+				end))
+				return { Set = function(_, v) val = math.clamp(v, min, max); UpdateX(track.AbsolutePosition.X + ((val - min) / math.max(max - min, 1e-6)) * track.AbsoluteSize.X) end, Get = function() return val end }
+			end
+
+			function Section:AddDropdown(opts)
+				opts = opts or {}
+				local list = opts.Options or {}
+				local selected = opts.Default or list[1] or "None"
+				if opts.Flag then Chroma.Flags[opts.Flag] = selected end
+				local opened = false
+				local maxH = math.min(#list * 30, 150)
+
+				local wrapper = Utility.Create("Frame", { Parent = container, Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, ClipsDescendants = true })
+				local header = BindTheme(Utility.Create("TextButton", {
+					Parent = wrapper, Size = UDim2.new(1, 0, 0, 34), Text = "", AutoButtonColor = false,
+				}, { Utility.Create("UICorner", { CornerRadius = UDim.new(0, 6) }), BindTheme(Utility.Create("UIStroke", { Thickness = 1 }), "Color", "Stroke") }), "BackgroundColor3", "Panel")
+				BindTheme(Utility.Create("TextLabel", {
+					Parent = header, Position = UDim2.new(0, 10, 0, 0), Size = UDim2.new(0.5, 0, 1, 0), BackgroundTransparency = 1,
+					Font = Enum.Font.Gotham, Text = opts.Title or "Dropdown", TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
+				}), "TextColor3", "Text")
+				local selLbl = BindTheme(Utility.Create("TextLabel", {
+					Parent = header, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -24, 0, 0), Size = UDim2.new(0.45, 0, 1, 0),
+					BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, Text = tostring(selected), TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right,
+				}), "TextColor3", "Accent")
+
+				local scroll = Utility.Create("ScrollingFrame", {
+					Parent = wrapper, Position = UDim2.new(0, 0, 0, 38), Size = UDim2.new(1, 0, 0, maxH),
+					BackgroundTransparency = 1, ScrollBarThickness = 2, CanvasSize = UDim2.new(0, 0, 0, #list * 30),
+				}, { Utility.Create("UIListLayout", { Padding = UDim.new(0, 4) }) })
+
+				for _, opt in ipairs(list) do
+					local b = BindTheme(Utility.Create("TextButton", {
+						Parent = scroll, Size = UDim2.new(1, 0, 0, 26), Font = Enum.Font.Gotham,
+						Text = "  " .. tostring(opt), TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, AutoButtonColor = false,
+					}, { Utility.Create("UICorner", { CornerRadius = UDim.new(0, 5) }) }), "BackgroundColor3", "Panel")
+					BindTheme(b, "TextColor3", "Text")
+					maid:Give(b.MouseButton1Click:Connect(function()
+						selected = opt; selLbl.Text = tostring(opt)
+						if opts.Flag then Chroma.Flags[opts.Flag] = selected end
+						opened = false
+						Utility.Tween(wrapper, 0.18, { Size = UDim2.new(1, 0, 0, 34) })
+						Utility.SafeCall(opts.Callback, selected)
+					end))
+				end
+
+				maid:Give(header.MouseButton1Click:Connect(function()
+					opened = not opened
+					Utility.Tween(wrapper, 0.18, { Size = UDim2.new(1, 0, 0, opened and (42 + maxH) or 34) })
+				end))
+				return { Set = function(_, v) selected = v; selLbl.Text = tostring(v) end, Get = function() return selected end }
+			end
+
+			function Section:AddMultiDropdown(opts)
+				opts = opts or {}
+				local list = opts.Options or {}
+				local map = {}
+				for _, v in ipairs(opts.Default or {}) do map[v] = true end
+				if opts.Flag then Chroma.Flags[opts.Flag] = map end
+				local opened = false
+				local maxH = math.min(#list * 30, 150)
+
+				local function Summary()
+					local active = {}
+					for _, opt in ipairs(list) do if map[opt] then table.insert(active, tostring(opt)) end end
+					return #active > 0 and table.concat(active, ", ") or "Nenhum"
+				end
+
+				local wrapper = Utility.Create("Frame", { Parent = container, Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, ClipsDescendants = true })
+				local header = BindTheme(Utility.Create("TextButton", {
+					Parent = wrapper, Size = UDim2.new(1, 0, 0, 34), Text = "", AutoButtonColor = false,
+				}, { Utility.Create("UICorner", { CornerRadius = UDim.new(0, 6) }), BindTheme(Utility.Create("UIStroke", { Thickness = 1 }), "Color", "Stroke") }), "BackgroundColor3", "Panel")
+				BindTheme(Utility.Create("TextLabel", {
+					Parent = header, Position = UDim2.new(0, 10, 0, 0), Size = UDim2.new(0.45, 0, 1, 0), BackgroundTransparency = 1,
+					Font = Enum.Font.Gotham, Text = opts.Title or "Multi Dropdown", TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
+				}), "TextColor3", "Text")
+				local sumLbl = BindTheme(Utility.Create("TextLabel", {
+					Parent = header, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 0), Size = UDim2.new(0.5, 0, 1, 0),
+					BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, Text = Summary(), TextSize = 11, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Right,
+				}), "TextColor3", "Accent")
+
+				local scroll = Utility.Create("ScrollingFrame", {
+					Parent = wrapper, Position = UDim2.new(0, 0, 0, 38), Size = UDim2.new(1, 0, 0, maxH),
+					BackgroundTransparency = 1, ScrollBarThickness = 2, CanvasSize = UDim2.new(0, 0, 0, #list * 30),
+				}, { Utility.Create("UIListLayout", { Padding = UDim.new(0, 4) }) })
+
+				for _, opt in ipairs(list) do
+					local b = BindTheme(Utility.Create("TextButton", {
+						Parent = scroll, Size = UDim2.new(1, 0, 0, 26), Font = Enum.Font.Gotham,
+						Text = (map[opt] and "[x] " or "[ ] ") .. tostring(opt), TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, AutoButtonColor = false,
+					}, { Utility.Create("UICorner", { CornerRadius = UDim.new(0, 5) }) }), "BackgroundColor3", "Panel")
+					BindTheme(b, "TextColor3", "Text")
+					maid:Give(b.MouseButton1Click:Connect(function()
+						map[opt] = not map[opt] or nil
+						b.Text = (map[opt] and "[x] " or "[ ] ") .. tostring(opt)
+						sumLbl.Text = Summary()
+						if opts.Flag then Chroma.Flags[opts.Flag] = map end
+						Utility.SafeCall(opts.Callback, map)
+					end))
+				end
+
+				maid:Give(header.MouseButton1Click:Connect(function()
+					opened = not opened
+					Utility.Tween(wrapper, 0.18, { Size = UDim2.new(1, 0, 0, opened and (42 + maxH) or 34) })
+				end))
+				return { Get = function() return map end }
+			end
+
+			function Section:AddColorPicker(opts)
+				opts = opts or {}
+				local color = opts.Default or Chroma._activeTheme.Accent
+				local h, s, v = Color3.toHSV(color)
+				local opened = false
+				if opts.Flag then Chroma.Flags[opts.Flag] = Utility.Color3ToHex(color) end
+
+				local wrapper = Utility.Create("Frame", { Parent = container, Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, ClipsDescendants = true })
+				local header = BindTheme(Utility.Create("TextButton", {
+					Parent = wrapper, Size = UDim2.new(1, 0, 0, 34), Text = "", AutoButtonColor = false,
+				}, { Utility.Create("UICorner", { CornerRadius = UDim.new(0, 6) }), BindTheme(Utility.Create("UIStroke", { Thickness = 1 }), "Color", "Stroke") }), "BackgroundColor3", "Panel")
+				BindTheme(Utility.Create("TextLabel", {
+					Parent = header, Position = UDim2.new(0, 10, 0, 0), Size = UDim2.new(0.65, 0, 1, 0), BackgroundTransparency = 1,
+					Font = Enum.Font.Gotham, Text = opts.Title or "Color", TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
+				}), "TextColor3", "Text")
+				local preview = Utility.Create("Frame", {
+					Parent = header, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(46, 20), BackgroundColor3 = color,
+				}, { Utility.Create("UICorner", { CornerRadius = UDim.new(0, 5) }), Utility.Create("UIStroke", { Thickness = 1, Color = Chroma._activeTheme.Stroke }) })
+
+				local panel = BindTheme(Utility.Create("Frame", {
+					Parent = wrapper, Position = UDim2.new(0, 0, 0, 40), Size = UDim2.new(1, 0, 0, 110),
+				}, { Utility.Create("UICorner", { CornerRadius = UDim.new(0, 6) }), BindTheme(Utility.Create("UIStroke", { Thickness = 1 }), "Color", "Stroke") }), "BackgroundColor3", "Panel")
+
+				local sv = Utility.Create("ImageButton", {
+					Parent = panel, Position = UDim2.fromOffset(10, 10), Size = UDim2.new(1, -120, 0, 90),
+					BackgroundColor3 = Color3.fromHSV(h, 1, 1), AutoButtonColor = false,
+				}, {
+					Utility.Create("UICorner", { CornerRadius = UDim.new(0, 5) }),
+					Utility.Create("UIGradient", {
+						Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.new(1, 1, 1)),
+						Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(1, 1) }),
+					}),
+				})
+				Utility.Create("Frame", {
+					Parent = sv, Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0,
+				}, {
+					Utility.Create("UICorner", { CornerRadius = UDim.new(0, 5) }),
+					Utility.Create("UIGradient", { Rotation = 90, Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0) }) }),
+				})
+
+				local hue = Utility.Create("ImageButton", {
+					Parent = panel, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 10), Size = UDim2.fromOffset(18, 90), AutoButtonColor = false,
+				}, {
+					Utility.Create("UICorner", { CornerRadius = UDim.new(0, 5) }),
+					Utility.Create("UIGradient", {
+						Rotation = 90,
+						Color = ColorSequence.new({
+							ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
+							ColorSequenceKeypoint.new(0.2, Color3.fromRGB(255, 255, 0)),
+							ColorSequenceKeypoint.new(0.4, Color3.fromRGB(0, 255, 0)),
+							ColorSequenceKeypoint.new(0.6, Color3.fromRGB(0, 255, 255)),
+							ColorSequenceKeypoint.new(0.8, Color3.fromRGB(0, 0, 255)),
+							ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0)),
+						}),
+					}),
+				})
+
+				local hexBox = BindTheme(Utility.Create("TextBox", {
+					Parent = panel, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -36, 0, 10), Size = UDim2.fromOffset(62, 26),
+					Font = Enum.Font.Code, Text = Utility.Color3ToHex(color), TextSize = 11,
+				}, { Utility.Create("UICorner", { CornerRadius = UDim.new(0, 5) }) }), "BackgroundColor3", "Surface")
+				BindTheme(hexBox, "TextColor3", "Text")
+
+				local function Apply()
+					local c = Color3.fromHSV(h, s, v)
+					preview.BackgroundColor3 = c
+					sv.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+					hexBox.Text = Utility.Color3ToHex(c)
+					if opts.Flag then Chroma.Flags[opts.Flag] = hexBox.Text end
+					Utility.SafeCall(opts.Callback, c)
+				end
+
+				local dragSV, dragHue = false, false
+				maid:Give(sv.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragSV = true end end))
+				maid:Give(hue.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragHue = true end end))
+				maid:Give(UserInputService.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragSV, dragHue = false, false end end))
+				maid:Give(UserInputService.InputChanged:Connect(function(i)
+					if i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then return end
+					if dragSV then
+						s = math.clamp((i.Position.X - sv.AbsolutePosition.X) / math.max(sv.AbsoluteSize.X, 1), 0, 1)
+						v = 1 - math.clamp((i.Position.Y - sv.AbsolutePosition.Y) / math.max(sv.AbsoluteSize.Y, 1), 0, 1)
+						Apply()
+					elseif dragHue then
+						h = math.clamp((i.Position.Y - hue.AbsolutePosition.Y) / math.max(hue.AbsoluteSize.Y, 1), 0, 1)
+						Apply()
+					end
+				end))
+				maid:Give(hexBox.FocusLost:Connect(function() h, s, v = Color3.toHSV(Utility.HexToColor3(hexBox.Text)); Apply() end))
+				maid:Give(header.MouseButton1Click:Connect(function() opened = not opened; Utility.Tween(wrapper, 0.18, { Size = UDim2.new(1, 0, 0, opened and 156 or 34) }) end))
+				return { Get = function() return Color3.fromHSV(h, s, v) end, Set = function(_, c) h, s, v = Color3.toHSV(c); Apply() end }
+			end
+
+			function Section:AddTextbox(opts)
+				opts = opts or {}
+				local row = Utility.Create("Frame", { Parent = container, Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1 })
+				BindTheme(Utility.Create("TextLabel", {
+					Parent = row, Size = UDim2.new(0.45, 0, 1, 0), BackgroundTransparency = 1,
+					Font = Enum.Font.Gotham, Text = opts.Title or "Input", TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
+				}), "TextColor3", "Text")
+				local box = BindTheme(Utility.Create("TextBox", {
+					Parent = row, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0.52, 0, 0, 28),
+					Font = Enum.Font.Gotham, PlaceholderText = opts.Placeholder or "...", Text = opts.Default or "", TextSize = 12, ClearTextOnFocus = false,
+				}, { Utility.Create("UICorner", { CornerRadius = UDim.new(0, 6) }), BindTheme(Utility.Create("UIStroke", { Thickness = 1 }), "Color", "Stroke") }), "BackgroundColor3", "Panel")
+				BindTheme(box, "TextColor3", "Text")
+				maid:Give(box.FocusLost:Connect(function(enter)
+					if opts.Flag then Chroma.Flags[opts.Flag] = box.Text end
+					Utility.SafeCall(opts.Callback, box.Text, enter)
+				end))
+				return box
+			end
+
+			function Section:AddKeybind(opts)
+				opts = opts or {}
+				local key = opts.Default or Enum.KeyCode.F
+				local listening = false
+				if opts.Flag then Chroma.Flags[opts.Flag] = key.Name end
+
+				local row = Utility.Create("Frame", { Parent = container, Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1 })
+				BindTheme(Utility.Create("TextLabel", {
+					Parent = row, Size = UDim2.new(0.65, 0, 1, 0), BackgroundTransparency = 1,
+					Font = Enum.Font.Gotham, Text = opts.Title or "Keybind", TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
+				}), "TextColor3", "Text")
+				local btn = BindTheme(Utility.Create("TextButton", {
+					Parent = row, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(92, 26),
+					Font = Enum.Font.GothamBold, Text = key.Name, TextSize = 11, AutoButtonColor = false,
+				}, { Utility.Create("UICorner", { CornerRadius = UDim.new(0, 6) }), BindTheme(Utility.Create("UIStroke", { Thickness = 1 }), "Color", "Stroke") }), "BackgroundColor3", "Panel")
+				BindTheme(btn, "TextColor3", "Accent")
+
+				maid:Give(btn.MouseButton1Click:Connect(function() listening = true; btn.Text = "..." end))
+				maid:Give(UserInputService.InputBegan:Connect(function(input, gpe)
+					if listening and input.UserInputType == Enum.UserInputType.Keyboard then
+						key = input.KeyCode; listening = false; btn.Text = key.Name
+						if opts.Flag then Chroma.Flags[opts.Flag] = key.Name end
+					elseif not gpe and input.KeyCode == key then
+						Utility.SafeCall(opts.Callback, key)
+					end
+				end))
+				return { Get = function() return key end }
+			end
+
+			return Section
+		end
+
+		return Tab
+	end
+
+	return Window
+end
+
+return Chroma
